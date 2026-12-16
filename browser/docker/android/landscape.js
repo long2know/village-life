@@ -1,0 +1,63 @@
+import { sustainTaps } from "./taps.js";
+import { provision, takeInstallLink } from "./provision.js";
+
+async function wm(...args) {
+  const result = await globalThis.vm.exec("wm", args, { signal: AbortSignal.timeout(15_000) });
+  if (result.exitCode !== 0) throw new Error(`Android rejected wm ${args.join(" ")}`);
+  return result.stdout;
+}
+
+async function landscape(link) {
+  const stage = document.querySelector("#left");
+  const screen = document.querySelector("#fb");
+  const status = document.createElement("output");
+  status.id = "landscape-status";
+  status.textContent = "Switching Android to landscape...";
+  stage.append(status);
+  try {
+    const width = screen.width;
+    const height = Math.round(width * width / screen.height);
+    const size = `${width}x${height}`;
+
+    // Keep a landscape window from the first activity. Rotating during
+    // startup can repeatedly destroy the APK's compatibility activity.
+    await wm("user-rotation", "lock", "0");
+    await wm("fixed-to-user-rotation", "enabled");
+    await wm("set-ignore-orientation-request", "true");
+    await wm("density", String(Math.round(width * 160 / 720)));
+    await wm("size", size);
+    if (!(await wm("size")).includes(`Override size: ${size}`)) {
+      throw new Error("Android did not apply the landscape size");
+    }
+    stage.style.setProperty("--landscape-height", height);
+    sustainTaps(screen);
+    stage.dataset.landscape = "ready";
+  } catch (error) {
+    stage.dataset.landscape = "failed";
+    status.setAttribute("role", "alert");
+    status.textContent = `Landscape setup failed: ${error.message}. Reload to retry.`;
+    return;
+  }
+  if (link) {
+    status.textContent = "Loading the private APK from this host...";
+    try {
+      await provision(link, globalThis.android, document.querySelector("#apkfile"));
+    } catch (error) {
+      status.setAttribute("role", "alert");
+      status.textContent = `Private install failed: ${error.message} Use Install APK to select a file instead.`;
+      return;
+    }
+  }
+  status.remove();
+}
+
+const link = takeInstallLink();
+if (link || new URLSearchParams(location.search).get("landscape") === "1") {
+  const timer = setInterval(() => {
+    const phone = globalThis.android;
+    if (phone?.marks?.touchable == null || !globalThis.vm) return;
+    if (phone.marks.screen_checked == null && !phone.state["boot completed"]) return;
+    clearInterval(timer);
+    landscape(link);
+  }, 250);
+}

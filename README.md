@@ -1,5 +1,9 @@
 # Village Life Revival
 
+**Browser builds on this fork's `dev` branch:** [Run Android in Chrome or
+build the .NET WebAssembly clients](browser/README.md). The public Docker
+image contains the host, not a game package, phone snapshot or save.
+
 This repository contains a **new server implementation** with an original Android-client compatibility layer under `src/villagelife/protocol/original_client/`. It **does not** ship or invoke the old 2.11 backend. Original client materials are read from local, user-supplied files outside Git.
 
 ## Play on Windows

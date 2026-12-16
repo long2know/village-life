@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Village Life | Original local village</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <header><span>Village Life</span><strong>Original local village</strong></header>
+  <main>
+    <form id="open">
+      <label for="key">Browser access key</label>
+      <p>Enter the contents of <code>browser-key</code> from your local play-copy directory.</p>
+      <input id="key" type="password" required autocomplete="off" spellcheck="false">
+      <button>Open village</button>
+      <label><input id="keep-tab" type="checkbox" checked> Keep this tab unlocked for up to one hour</label>
+    </form>
+    <p id="status" role="status"></p>
+    <div id="preview-notice" hidden role="status">
+      <span></span> <button type="button" id="reload-preview">Reload preview</button>
+    </div>
+    <div id="summary" class="summary" hidden>
+      <div><h1 id="village-name"></h1><p id="village-details"></p></div>
+      <button id="music" type="button" hidden>Play original music</button>
+      <audio id="audio" controls loop hidden></audio>
+      <button id="lock" type="button">Lock this tab</button>
+    </div>
+    <section id="tutorial" hidden>
+      <h2 id="tutorial-checkpoint"></h2>
+      <p>The tutorial requires the Android client. This browser can show your checkpoint but cannot play the tutorial.</p>
+      <p>To play in the browser, import a separate save that already has a village.</p>
+    </section>
+    <div id="play" hidden>
+      <div id="supplies" aria-label="Village currencies"></div>
+      <div class="layout">
+        <section>
+          <div id="viewport" tabindex="0" aria-label="Village map. Drag or use arrow keys to pan. Pinch, scroll or use plus and minus to zoom.">
+            <canvas id="terrain" aria-label="Original game terrain"></canvas>
+            <div id="markers" hidden></div>
+          </div>
+          <p id="terrain-status" role="status"></p>
+          <div class="toolbar">
+            <button type="button" id="center">Saved view</button>
+            <button type="button" id="fit">Whole area</button>
+            <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+            <button type="button" id="zoom-out" aria-label="Zoom out">&minus;</button>
+            <button type="button" id="show-sites" aria-pressed="false">Map markers</button>
+          </div>
+        </section>
+        <section class="actions">
+          <label for="villager">Villager</label>
+          <select id="villager"></select>
+          <form id="rename"><input id="name" aria-label="New villager name" maxlength="64" required><button>Rename</button></form>
+          <label for="source">Gathering site</label>
+          <select id="source"></select>
+          <p id="source-info"></p>
+          <button type="button" id="gather">Start gathering</button>
+          <h2>Work</h2>
+          <ul id="work"></ul>
+          <h2>Inventory</h2>
+          <ul id="inventory"></ul>
+        </section>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

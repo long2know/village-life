@@ -1,0 +1,23 @@
+#landscape-status {
+  position: absolute;
+  inset: 1rem 1rem auto;
+  padding: .75rem;
+  border-radius: .5rem;
+  background: Canvas;
+  color: CanvasText;
+  text-align: center;
+}
+
+#left[data-landscape="ready"] .android-frame {
+  width: min(100cqw, calc(100cqh * var(--pw) / var(--landscape-height)), var(--native));
+  aspect-ratio: var(--pw) / var(--landscape-height);
+}
+
+/* Android centers the logical display in the physical portrait buffer.
+   Clip just the letterbox bars, keeping the full canvas for touch coordinates. */
+#left[data-landscape="ready"] #fb {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  height: calc(100% * var(--ph) / var(--landscape-height));
+}

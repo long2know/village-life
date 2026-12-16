@@ -1,0 +1,23 @@
+name: village-life-android
+services:
+  android:
+    image: "${VILLAGELIFE_ANDROID_IMAGE:-villagelife-android-web:local}"
+    build: ./docker/android
+    init: true
+    ports:
+      - "127.0.0.1:${VILLAGELIFE_ANDROID_PORT:-8782}:8080"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: [/tmp]
+    volumes:
+      - android_runtime:/var/cache/wasmdroid
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/lineage/v6/1080/set.json"]
+      start_period: 15m
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+volumes:
+  android_runtime:

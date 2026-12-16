@@ -1,0 +1,17 @@
+services:
+  server:
+    image: villagelife-server:0.4.1
+    build:
+      context: ./docker/server
+      additional_contexts:
+        upstream: "${VILLAGELIFE_SOURCE:-..}"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: [/tmp]
+    volumes:
+      - saves:/data
+
+volumes:
+  saves:
