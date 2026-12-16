@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RuntimeIdentifier>browser-wasm</RuntimeIdentifier>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <WasmMainJSPath>client.js</WasmMainJSPath>
+    <WasmBuildNative>false</WasmBuildNative>
+    <WasmEnableHotReload>false</WasmEnableHotReload>
+    <WasmEmitSourceMap>false</WasmEmitSourceMap>
+    <WasmEmitSymbolMap>false</WasmEmitSymbolMap>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <WasmAppDir>$(MSBuildProjectDirectory)/../original_browser/wwwroot/dotnet/</WasmAppDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <WasmExtraFilesToDeploy Include="client.js" />
+  </ItemGroup>
+</Project>

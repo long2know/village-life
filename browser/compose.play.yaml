@@ -1,0 +1,43 @@
+name: willowbank
+services:
+  saves:
+    image: willowbank-saves:local
+    build:
+      context: .
+      dockerfile: docker/play/Dockerfile
+      target: saves
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: [/tmp]
+    healthcheck:
+      test: ["CMD", "dotnet", "VillageLife.SaveHost.dll", "--check"]
+      interval: 5s
+      timeout: 3s
+      start_period: 10s
+    volumes:
+      - checkpoints:/data
+  web:
+    image: willowbank-web:local
+    build:
+      context: .
+      dockerfile: docker/play/Dockerfile
+      target: web
+    depends_on:
+      saves:
+        condition: service_healthy
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: [/tmp]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 5s
+      timeout: 3s
+      start_period: 10s
+    ports:
+      - "127.0.0.1:${VILLAGELIFE_PLAY_PORT:-8780}:8080"
+
+volumes:
+  checkpoints:

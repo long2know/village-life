@@ -1,0 +1,13 @@
+services:
+  android:
+    user: "${VILLAGELIFE_ANDROID_UID:?Set the APK owner UID}:${VILLAGELIFE_ANDROID_GID:?Set the APK owner GID}"
+    command: ["--container", "--apk", "/run/private/game.apk"]
+    environment:
+      VILLAGELIFE_ANDROID_PORT: "${VILLAGELIFE_ANDROID_PORT:-8782}"
+    volumes:
+      - type: bind
+        source: "${VILLAGELIFE_APK:?Select an authorized APK outside the checkout}"
+        target: /run/private/game.apk
+        read_only: true
+        bind:
+          create_host_path: false
