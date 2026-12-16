@@ -1,7 +1,7 @@
 name: village-life-android
 services:
   android:
-    image: "${VILLAGELIFE_ANDROID_IMAGE:-villagelife-android-web:local}"
+    image: "${VILLAGELIFE_ANDROID_IMAGE:-ghcr.io/long2know/village-life:latest}"
     build: ./docker/android
     init: true
     ports:

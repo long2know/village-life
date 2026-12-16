@@ -17,8 +17,11 @@ separate .NET client does not run the Android engine or its tutorial.
 ## Android in the browser (experimental)
 
 ```sh
-docker compose -f compose.android.yaml up --build --wait --wait-timeout 1200
+docker compose -f compose.android.yaml up --no-build --pull always --wait --wait-timeout 1200
 ```
+
+This pulls `ghcr.io/long2know/village-life:latest`. To build from source
+instead, replace `--no-build --pull always` with `--build`.
 
 1. Open **http://127.0.0.1:8782/?landscape=1** in the latest desktop version of Chrome.
    Click **Start** and wait for the wide Android home screen. The landscape
@@ -79,7 +82,7 @@ mount one trusted APK you have permission to use from **outside** the checkout:
 export VILLAGELIFE_APK=/absolute/private/path/to/game.apk
 export VILLAGELIFE_ANDROID_UID="$(id -u)" VILLAGELIFE_ANDROID_GID="$(id -g)"
 export COMPOSE_FILE=compose.android.yaml:compose.android.private.yaml
-docker compose up --build --wait --wait-timeout 1200
+docker compose up --no-build --pull always --wait --wait-timeout 1200
 docker compose exec -T android cat /tmp/android-host/install-url
 ```
 
@@ -120,16 +123,17 @@ docker run --rm --init --read-only --tmpfs /tmp --cap-drop ALL \
   -p 127.0.0.1:8782:8080 village-life-android:local
 ```
 
-The fork's **Browser Android image** workflow builds and boots the host
-on pull requests into `dev` and pushes to `dev` affecting `browser/`. To
-publish a host release, enable GitHub Actions on your fork and push a new
-`android-vMAJOR.MINOR.PATCH` tag pointing at the tested `dev` commit. For
-example, `android-v1.0.0` publishes `ghcr.io/long2know/village-life-android:1.0.0`.
+The **Browser Android image** workflow builds and boots the host on browser
+pull requests into `dev`. It publishes the tested image as
+`ghcr.io/long2know/village-life:latest` when browser or workflow changes
+land on `dev`. Pull requests never publish. A Git tag such as `android-v1.0.0`
+publishes `ghcr.io/long2know/village-life:1.0.0` without moving `latest`.
+Set `VILLAGELIFE_ANDROID_IMAGE` to that full image reference to pin a release.
+The workflow never requires game files or browser data.
+
 GHCR packages may start private. Set the **package** visibility to public
-in GitHub Packages if appropriate; a public repository alone doesn't do it.
-Set `VILLAGELIFE_ANDROID_IMAGE` to the published image and use
-`docker compose -f compose.android.yaml up --no-build --pull always --wait --wait-timeout 1200`
-to use that version. The workflow never requires game files or browser data.
+in GitHub Packages to allow anonymous pulls; repository visibility alone
+doesn't do this.
 
 ### Run without Docker
 
