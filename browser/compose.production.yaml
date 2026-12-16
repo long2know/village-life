@@ -1,0 +1,12 @@
+services:
+  village-life:
+    image: "${VILLAGELIFE_ANDROID_IMAGE:-ghcr.io/long2know/village-life:latest}"
+    container_name: village-life
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      BASE_URL: "${BASE_URL:-/village-life}"
+    ports:
+      - "${VILLAGELIFE_ANDROID_PORT:-8917}:8080"
+    volumes:
+      - "${DOCKER_DATA:?Set DOCKER_DATA}/games/village-life:/app/data"

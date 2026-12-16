@@ -60,8 +60,8 @@ def configure_page(site):
         raise ValueError("Unexpected Wasmdroid page structure")
     for name in ("landscape.css", "landscape.js", "provision.js", "taps.js"):
         copyfile(Path(__file__).with_name(name), site / name)
-    index.write_text(html.replace("</head>", '<link rel="stylesheet" href="/landscape.css">\n'
-                                  '<script type="module" src="/landscape.js"></script>\n</head>'), encoding="utf-8")
+    index.write_text(html.replace("</head>", '<link rel="stylesheet" href="./landscape.css">\n'
+                                  '<script type="module" src="./landscape.js"></script>\n</head>'), encoding="utf-8")
 
 
 def prepare(output, source=None, *, cache=None):

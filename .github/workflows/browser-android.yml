@@ -37,10 +37,18 @@ jobs:
         run: |
           docker build --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$VILLAGELIFE_ANDROID_IMAGE" docker/android
-          docker compose -f compose.android.yaml up --no-build --pull never --wait --wait-timeout 1200
-          curl -fsS http://127.0.0.1:8782/landscape.js | grep -q 'provision.js'
-          curl -fsS -r 0-3 http://127.0.0.1:8782/_android/unkernel.wasm | cmp - <(printf '\0asm')
-          test "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8782/local-install.apk)" = 404
+          export DOCKER_DATA="$RUNNER_TEMP/docker-data"
+          mkdir -p "$DOCKER_DATA/games/village-life/apk"
+          PUID="$(id -u)" PGID="$(id -g)" docker compose -f compose.production.yaml up --no-build --pull never --wait --wait-timeout 1200
+          url=http://127.0.0.1:8917/village-life
+          curl -fsS "$url/" | grep -q 'src="/village-life/assets/android-'
+          curl -fsS "$url/landscape.js" | grep -q 'provision.js'
+          curl -fsS -r 0-3 "$url/_android/unkernel.wasm" | cmp - <(printf '\0asm')
+          curl -fsS -X POST -H 'Host: games.example.test' -H 'X-Forwarded-Proto: https' \
+            -H 'Origin: https://games.example.test' "$url/session"
+          test "$(curl -fsS "$url/game.json")" = '{}'
+          test "$(curl -sS -o /dev/null -w '%{http_code}' "$url/local-install.apk")" = 404
+          test "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8917/)" = 404
       - name: Export the tested image, not the running phone or its volume
         if: github.event_name == 'push'
         run: docker image save -o "$RUNNER_TEMP/host.tar" "$VILLAGELIFE_ANDROID_IMAGE"
@@ -54,7 +62,7 @@ jobs:
           overwrite: true
       - name: Show startup failures
         if: failure()
-        run: docker compose -f compose.android.yaml logs --tail 50
+        run: docker logs --tail 50 village-life
 
   publish:
     if: github.event_name == 'push'

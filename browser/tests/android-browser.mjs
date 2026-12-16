@@ -2,19 +2,36 @@ import assert from "node:assert/strict";
 import { readFile, realpath } from "node:fs/promises";
 import { until, withChrome } from "./chrome.mjs";
 
-const [address = "http://127.0.0.1:8782/?landscape=1", file] = process.argv.slice(2);
+const local = "http://127.0.0.1:8782/";
+const [address = `${local}?landscape=1`, argument, extra] = process.argv.slice(2);
 const auto = address === "--install-link";
-const url = auto && file ? (await readFile(file, "utf8")).trim() : address;
-if (!/^http:\/\/127\.0\.0\.1:\d+\/?(\?landscape=1)?$/.test(url.split("#")[0]) ||
-    url.includes("#") !== auto || (!auto && file && !file.endsWith(".apk"))) {
-  throw new Error("Usage: node tests/android-browser.mjs [http://127.0.0.1:PORT/[?landscape=1] [app.apk] | --install-link PATH]");
+const hosted = address === "--hosted";
+const file = auto || hosted ? undefined : argument;
+const url = auto && argument && !argument.includes("#") ? (await readFile(argument, "utf8")).trim()
+  : hosted ? argument ?? local : address;
+const loopback = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+(?:\/[\w-][\w.-]*)*\/?(?:\?landscape=1)?$/;
+if (extra !== undefined || !loopback.test(url.split("#")[0]) || !URL.canParse(url) ||
+    url.includes("#") !== auto || (file && !file.endsWith(".apk"))) {
+  throw new Error("Usage: node tests/android-browser.mjs [URL [app.apk] | --install-link PATH | --hosted [URL]]");
 }
 const page = new URL(url);
-page.searchParams.set("start", "1");
-const landscape = page.searchParams.has("landscape");
+if (!page.pathname.endsWith("/")) page.pathname += "/";
+const start = new URL(page);
+start.searchParams.set("start", "1");
+const landscape = hosted || auto || page.searchParams.has("landscape");
 
 await withChrome(async ({ call, run, errors, paths }) => {
-  await call("Page.navigate", { url: page.href });
+  async function startup(expected) {
+    await until(async () => {
+      const action = await run(`document.querySelector("#left[data-startup]")?.dataset.startup`);
+      if (!action) return false;
+      if (action === "failed") throw new Error(await run("document.querySelector('#landscape-status').textContent"));
+      assert.equal(action, expected, "Unexpected phone startup action.");
+      return true;
+    }, `Android did not report ${expected} on startup.`, 360_000);
+  }
+
+  await call("Page.navigate", { url: start.href });
   let stage;
   try {
     await until(async () => {
@@ -35,6 +52,7 @@ await withChrome(async ({ call, run, errors, paths }) => {
     error.message += ` Last boot state: ${stage ?? "unavailable"}. ${errors.join("; ")}`;
     throw error;
   }
+  await startup(auto || hosted ? "installing" : "idle");
   assert(await run("crossOriginIsolated && typeof WebAssembly.Suspending === 'function'"));
   assert.equal(await run("!!android.marks.wisp_connected"), false, "Unexpected guest network relay.");
   const display = await run(`(() => {
@@ -54,7 +72,7 @@ await withChrome(async ({ call, run, errors, paths }) => {
   const { width, height, top, physicalHeight } = display;
   assert.equal(width > height, landscape);
   assert(Math.abs(top * 2 + height - physicalHeight) <= 1, "Display does not align with the touch surface.");
-  if (landscape) {
+  if (landscape && !hosted) {
     const wm = await run(`(async () => {
       const read = async command => (await vm.exec("wm", [command], { signal: AbortSignal.timeout(10000) })).stdout;
       return [await read("size"), await read("get-ignore-orientation-request")];
@@ -78,13 +96,13 @@ await withChrome(async ({ call, run, errors, paths }) => {
   }
   console.log(`PASS: Android VM restored in Chrome, ${width}x${height} display and touch ready.`, stage);
 
-  if (file && !auto) {
+  if (file) {
     const { root } = await call("DOM.getDocument");
     const { nodeId } = await call("DOM.querySelector", { nodeId: root.nodeId, selector: "#apkfile" });
     assert(nodeId, "Guest app installer is missing.");
     await call("DOM.setFileInputFiles", { nodeId, files: [await realpath(file)] });
   }
-  if (file) {
+  if (file || auto || hosted) {
     await until(async () => {
       const problem = await run("document.querySelector('#landscape-status[role=alert]')?.textContent");
       if (problem) throw new Error(problem);
@@ -95,8 +113,59 @@ await withChrome(async ({ call, run, errors, paths }) => {
     }, "The disposable guest did not open the selected app.", 600_000);
     console.log("PASS: Android reported the selected APK installed and its launcher activity opened.");
   }
+  if (hosted) {
+    const game = "com.playdemic.villagelife.android";
+    async function foreground() {
+      const { exitCode, stdout } = await run(`vm.exec("dumpsys", ["activity", "activities"],
+        { signal: AbortSignal.timeout(15000) })`);
+      assert.equal(exitCode, 0, "Could not inspect the foreground Android activity.");
+      return stdout.match(/\b(?:topResumedActivity|mResumedActivity|ResumedActivity)\s*[:=]\s*ActivityRecord\{[^\n]*?\s([\w.]+)\//)?.[1];
+    }
+    const expectGame = () => until(async () => await foreground() === game,
+      "Village Life did not become Android's resumed activity.", 60_000);
+    async function click(selector) {
+      await until(() => run(`(() => {
+        const button = document.querySelector(${JSON.stringify(selector)});
+        if (!button?.checkVisibility() || button.disabled) return false;
+        button.click();
+        return true;
+      })()`), `Could not click ${selector}.`, 60_000);
+    }
+
+    assert.equal(await run("android.apk[0].pkg"), game);
+    assert.equal(await run("android.apk.length"), 1);
+    await expectGame();
+    // Leave the game before it loads GPU textures that the phone cannot snapshot.
+    await click("#row-home");
+    await until(async () => {
+      const current = await foreground();
+      return current && current !== game;
+    }, "Village Life was still in the foreground after Home.");
+    await click("#row-save");
+    await until(async () => {
+      const outcome = await run("android.facts.phoneSaves?.at(-1)?.outcome");
+      if (!outcome || outcome === "saving") return false;
+      assert.equal(outcome, "saved", await run("android.state.save"));
+      return true;
+    }, "The installed phone was not saved.", 300_000);
+
+    await call("Page.navigate", { url: "about:blank" });
+    await until(() => run(`location.href === "about:blank"`), "Did not leave the saved phone.");
+    await call("Page.navigate", { url: page.href });
+    await click("#continue-saved");
+    await startup("launched");
+    assert.equal(await run("android.facts.continue?.outcome"), "continued");
+    assert.equal(await run("document.querySelector('#left').dataset.landscape"), "ready");
+    await expectGame();
+    assert.equal(await run("android.apk.length"), 0, "Continue reinstalled the game.");
+    console.log("PASS: Continue reopened Village Life without reinstalling.");
+  }
   assert(await run("!location.hash"), "Private link was not removed from the address bar.");
-  assert.equal(paths.filter(path => path === "/local-install.apk").length, auto ? 1 : 0);
+  const apk = hosted ? "game.apk" : auto ? "local-install.apk" : null;
+  assert.deepEqual(paths.filter(path => /\.apk$/i.test(path)), apk ? [page.pathname + apk] : []);
+  // Chrome may probe for a favicon at the origin root without any page reference.
+  assert.deepEqual(paths.filter(path => path.startsWith("/") && path !== "/favicon.ico" &&
+    !path.startsWith(page.pathname)), [], "Android requested resources outside the configured base path.");
   assert.equal(await run("!!android.marks.wisp_connected"), false);
   assert.deepEqual(errors, []);
 });
