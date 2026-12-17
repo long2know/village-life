@@ -4,6 +4,8 @@ services:
     image: "${VILLAGELIFE_ANDROID_IMAGE:-ghcr.io/long2know/village-life:latest}"
     build: ./docker/android
     init: true
+    environment:
+      BASE_URL: "${BASE_URL:-/}"
     ports:
       - "127.0.0.1:${VILLAGELIFE_ANDROID_PORT:-8782}:8080"
     read_only: true
@@ -11,13 +13,7 @@ services:
     security_opt: [no-new-privileges:true]
     tmpfs: [/tmp]
     volumes:
-      - android_runtime:/var/cache/wasmdroid
-    healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/lineage/v6/1080/set.json"]
-      start_period: 15m
-      interval: 10s
-      timeout: 3s
-      retries: 3
+      - android_runtime:/app/data
 
 volumes:
   android_runtime:

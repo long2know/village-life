@@ -16,6 +16,75 @@ separate .NET client does not run the Android engine or its tutorial.
 
 ## Android in the browser (experimental)
 
+### Host behind a reverse proxy
+
+`compose.production.yaml` runs `ghcr.io/long2know/village-life:latest` as
+`1000:1000` by default. It uses `/village-life` as its `BASE_URL`, listens
+on container port `8080` and publishes host port `8917`. Set `DOCKER_DATA`
+to your Docker data directory. Create the mount as the account that owns it
+and ensure the configured UID and GID can read and write it.
+
+```sh
+mkdir -p "${DOCKER_DATA:?Set DOCKER_DATA}/games/village-life/apk"
+docker compose -f compose.production.yaml up -d --pull always --wait --wait-timeout 1200
+```
+
+For an existing Compose stack, copy the `village-life` service from
+[compose.production.yaml](compose.production.yaml). Set `PUID` and `PGID`
+for Compose's `user` field if needed. The image runs Python and NGINX, not
+ASP.NET. No additional application environment settings are required.
+
+Preserve the full path, including `BASE_URL`, and the original Host at your
+HTTPS proxy. For example, inside the `games.long2know.com` TLS server:
+
+```nginx
+location = /village-life {
+    return 308 /village-life/$is_args$args;
+}
+location ^~ /village-life/ {
+    proxy_pass http://127.0.0.1:8917;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+}
+```
+
+There is **no trailing slash** on `proxy_pass`. Forward byte ranges and
+keep the response's cross-origin isolation headers. Open the game as a
+top-level page at `https://games.long2know.com/village-life/`. Health is
+`/village-life/healthz`. `BASE_URL` may be `/` for local root hosting or
+an absolute path like `/games/village-life/`; requests outside the mount
+return 404. The host port can be changed with `VILLAGELIFE_ANDROID_PORT`.
+
+### Optional: provide the game to visitors
+
+Place **one** trusted Village Life `.apk` in
+`${DOCKER_DATA}/games/village-life/apk/` (inside the container:
+`/app/data/apk/`), then start or restart the container. The filename may
+include a version. Remove older APKs from that directory before restarting.
+Use `docker compose -f compose.production.yaml restart village-life` after
+replacing the file. No image rebuild is needed.
+
+**Everyone who can use this deployment can download the APK.** Only host
+packages you may distribute to those visitors. Use access controls on the
+entire proxy path for a restricted deployment. Keep the folder empty for
+the normal file picker, or use the separate loopback-only private mode
+below. The host never lists the directory or serves arbitrary volume files.
+
+- **Start** creates a phone in the visitor's tab. If the game isn't installed,
+  the browser downloads the configured APK, checks its SHA-256, switches to
+  landscape and uses Wasmdroid's installer to open it. Accept any Android
+  notices. First launch can take several minutes.
+- **Continue my phone** checks Android for `com.playdemic.villagelife.android`.
+  An installed game launches without downloading or reinstalling the APK,
+  even if the host's file has changed. Use **Install APK** with a compatible
+  signed update to upgrade an existing phone deliberately.
+- **Save my phone** before closing the tab, following the steps below. The
+  volume holds the operator's installer and the public runtime cache, not
+  players' phones. A new phone always requires its own installation.
+
+### Local use with the file picker
+
 ```sh
 docker compose -f compose.android.yaml up --no-build --pull always --wait --wait-timeout 1200
 ```
@@ -94,8 +163,9 @@ described above to avoid reinstalling on each visit.
 
 The link grants read access to that APK until the container restarts. Don't
 post it, log it, share the private deployment or expose its port. Its fragment
-is removed from the address bar. The regular `?landscape=1` URL never
-requests an APK. Neither mode includes the game in any Docker layer.
+is removed from the address bar. Private mode ignores the `apk/` directory
+and never sends its mounted file without the link. None of these modes
+includes the game in any Docker layer.
 
 **Update:** Close the game and translator cards as above and back up the
 phone with **Download**. Select a compatible update signed by the same
@@ -119,7 +189,7 @@ and `unset COMPOSE_FILE` when finished with the private deployment.
 ```sh
 docker build -t village-life-android:local docker/android
 docker run --rm --init --read-only --tmpfs /tmp --cap-drop ALL \
-  --security-opt no-new-privileges --mount source=village-android-runtime,target=/var/cache/wasmdroid \
+  --security-opt no-new-privileges --mount source=village-android-runtime,target=/app/data \
   -p 127.0.0.1:8782:8080 village-life-android:local
 ```
 
@@ -137,12 +207,19 @@ doesn't do this.
 
 ### Run without Docker
 
-Without Docker, use Python 3.11+ and system NGINX on Linux:
+Without Docker, use Python 3.11+ and system NGINX on Linux (with
+`http_sub_module` for prefixed hosting):
 
 ```sh
 python3 docker/android/prepare.py /private/path/to/new-android-site
 python3 docker/android/serve.py /private/path/to/new-android-site
 ```
+
+The same `BASE_URL` applies to `serve.py`. To test the mounted installer
+locally, add `--data /private/path/to/data` with one authorized test APK in
+its `apk/` subdirectory. `node tests/android-browser.mjs --hosted http://127.0.0.1:8782/village-life/`
+exercises a fresh install, phone save and auto-launch on Continue with
+`BASE_URL=/village-life`.
 
 With the site running, `node tests/android-browser.mjs` checks the landscape
 guest's display, touch geometry and Android window settings in a new Chrome

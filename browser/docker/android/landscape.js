@@ -1,5 +1,5 @@
 import { sustainTaps } from "./taps.js";
-import { provision, takeInstallLink } from "./provision.js";
+import { gameSource, launchGame, provision, takeInstallLink } from "./provision.js";
 
 async function wm(...args) {
   const result = await globalThis.vm.exec("wm", args, { signal: AbortSignal.timeout(15_000) });
@@ -7,14 +7,22 @@ async function wm(...args) {
   return result.stdout;
 }
 
-async function landscape(link) {
+async function startPhone(link) {
   const stage = document.querySelector("#left");
   const screen = document.querySelector("#fb");
   const status = document.createElement("output");
   status.id = "landscape-status";
-  status.textContent = "Switching Android to landscape...";
+  status.textContent = "Checking the installed game...";
   stage.append(status);
   try {
+    const source = link ?? await gameSource(globalThis.vm);
+    if (!source && new URLSearchParams(location.search).get("landscape") !== "1") {
+      stage.dataset.startup = "idle";
+      status.remove();
+      return;
+    }
+
+    status.textContent = "Switching Android to landscape...";
     const width = screen.width;
     const height = Math.round(width * width / screen.height);
     const size = `${width}x${height}`;
@@ -32,32 +40,32 @@ async function landscape(link) {
     stage.style.setProperty("--landscape-height", height);
     sustainTaps(screen);
     stage.dataset.landscape = "ready";
-  } catch (error) {
-    stage.dataset.landscape = "failed";
-    status.setAttribute("role", "alert");
-    status.textContent = `Landscape setup failed: ${error.message}. Reload to retry.`;
-    return;
-  }
-  if (link) {
-    status.textContent = "Loading the private APK from this host...";
-    try {
-      await provision(link, globalThis.android, document.querySelector("#apkfile"));
-    } catch (error) {
-      status.setAttribute("role", "alert");
-      status.textContent = `Private install failed: ${error.message} Use Install APK to select a file instead.`;
-      return;
+    let startup = "idle";
+    if (source && !globalThis.android.apk.length) {
+      if (source.installed) {
+        status.textContent = "Opening Village Life...";
+        await launchGame(globalThis.vm);
+        startup = "launched";
+      } else {
+        status.textContent = "Loading the APK from this host...";
+        if (await provision(source, globalThis.android, document.querySelector("#apkfile"))) startup = "installing";
+      }
     }
+    stage.dataset.startup = startup;
+    status.remove();
+  } catch (error) {
+    stage.dataset.startup = "failed";
+    if (!stage.dataset.landscape) stage.dataset.landscape = "failed";
+    status.setAttribute("role", "alert");
+    status.textContent = `Game startup failed: ${error.message} Retry or use Install APK.`;
   }
-  status.remove();
 }
 
 const link = takeInstallLink();
-if (link || new URLSearchParams(location.search).get("landscape") === "1") {
-  const timer = setInterval(() => {
-    const phone = globalThis.android;
-    if (phone?.marks?.touchable == null || !globalThis.vm) return;
-    if (phone.marks.screen_checked == null && !phone.state["boot completed"]) return;
-    clearInterval(timer);
-    landscape(link);
-  }, 250);
-}
+const timer = setInterval(() => {
+  const phone = globalThis.android;
+  if (phone?.marks?.touchable == null || !globalThis.vm) return;
+  if (phone.marks.screen_checked == null && !phone.state["boot completed"]) return;
+  clearInterval(timer);
+  startPhone(link);
+}, 250);
