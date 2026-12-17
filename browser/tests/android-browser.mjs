@@ -31,6 +31,9 @@ await withChrome(async ({ call, run, errors, paths }) => {
     }, `Android did not report ${expected} on startup.`, 360_000);
   }
 
+  if (landscape) {
+    await call("Emulation.setDeviceMetricsOverride", { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false });
+  }
   await call("Page.navigate", { url: start.href });
   let stage;
   try {
@@ -72,6 +75,26 @@ await withChrome(async ({ call, run, errors, paths }) => {
   const { width, height, top, physicalHeight } = display;
   assert.equal(width > height, landscape);
   assert(Math.abs(top * 2 + height - physicalHeight) <= 1, "Display does not align with the touch surface.");
+  if (landscape) {
+    const layout = await run(`(() => {
+      const button = document.querySelector("#landscape-toggle");
+      const panel = document.querySelector("#android-column");
+      const screen = document.querySelector(".android-screen");
+      if (!button?.checkVisibility() || !panel.checkVisibility()) return null;
+      const before = screen.clientWidth;
+      button.click();
+      const rect = screen.getBoundingClientRect();
+      const hidden = !panel.checkVisibility() && button.checkVisibility() && !document.fullscreenElement;
+      const handle = button.getBoundingClientRect();
+      button.click();
+      return { before, hidden, width: rect.width, height: rect.height,
+        reachable: handle.left >= rect.right && handle.right <= innerWidth,
+        restored: panel.checkVisibility() && screen.clientWidth === before };
+    })()`);
+    assert(layout?.hidden && layout.reachable && layout.restored, "Windowed controls must hide and reopen.");
+    assert(layout.width > Math.max(width, layout.before), "The phone should grow beyond its native width.");
+    assert(Math.abs(layout.height - layout.width * height / width) < 1, "Resizing stretched the phone.");
+  }
   if (landscape && !hosted) {
     const wm = await run(`(async () => {
       const read = async command => (await vm.exec("wm", [command], { signal: AbortSignal.timeout(10000) })).stdout;
