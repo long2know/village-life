@@ -56,6 +56,10 @@ top-level page at `https://games.long2know.com/village-life/`. Health is
 an absolute path like `/games/village-life/`; requests outside the mount
 return 404. The host port can be changed with `VILLAGELIFE_ANDROID_PORT`.
 
+Landscape mode scales the phone to fit the window without changing Android's
+resolution. On wide screens, use the arrow between the phone and the controls
+to hide or restore the side panel without entering **Full screen**.
+
 ### Optional: provide the game to visitors
 
 Place **one** trusted Village Life `.apk` in

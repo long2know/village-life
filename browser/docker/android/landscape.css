@@ -8,8 +8,13 @@
   text-align: center;
 }
 
+#android[data-layout="wide"] #left[data-landscape="ready"] {
+  --stage-px: 8px;
+  --stage-py: 8px;
+}
+
 #left[data-landscape="ready"] .android-frame {
-  width: min(100cqw, calc(100cqh * var(--pw) / var(--landscape-height)), var(--native));
+  width: min(100cqw, calc(100cqh * var(--pw) / var(--landscape-height)));
   aspect-ratio: var(--pw) / var(--landscape-height);
 }
 
@@ -20,4 +25,29 @@
   top: 50%;
   transform: translateY(-50%);
   height: calc(100% * var(--ph) / var(--landscape-height));
+}
+
+#landscape-toggle {
+  display: none;
+}
+
+/* Keep the handle in Wasmdroid's column gap, outside the touch surface. */
+#android[data-layout="wide"] #landscape-toggle {
+  display: grid;
+  grid-area: stage;
+  place-self: center end;
+  place-items: center;
+  translate: calc(50% + var(--gap) / 2);
+  width: 36px;
+  height: 56px;
+  padding: 0;
+  font-size: 24px;
+}
+
+#android[data-layout="wide"]:has(#landscape-toggle[aria-expanded="false"]) {
+  grid-template-columns: minmax(0, 1fr) 0;
+}
+
+#android[data-layout="wide"]:has(#landscape-toggle[aria-expanded="false"]) :is(#android-column, .android-notes) {
+  display: none;
 }

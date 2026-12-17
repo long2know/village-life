@@ -7,6 +7,23 @@ async function wm(...args) {
   return result.stdout;
 }
 
+function addPanelToggle(stage) {
+  const button = document.createElement("button");
+  button.id = "landscape-toggle";
+  button.type = "button";
+  button.className = "btn btn-sm";
+  button.setAttribute("aria-controls", "android-column");
+  function setExpanded(expanded) {
+    button.setAttribute("aria-expanded", String(expanded));
+    button.title = expanded ? "Hide controls" : "Show controls";
+    button.setAttribute("aria-label", button.title);
+    button.textContent = expanded ? "\u203a" : "\u2039";
+  }
+  setExpanded(true);
+  button.addEventListener("click", () => setExpanded(button.getAttribute("aria-expanded") !== "true"));
+  stage.after(button);
+}
+
 async function startPhone(link) {
   const stage = document.querySelector("#left");
   const screen = document.querySelector("#fb");
@@ -40,6 +57,7 @@ async function startPhone(link) {
     stage.style.setProperty("--landscape-height", height);
     sustainTaps(screen);
     stage.dataset.landscape = "ready";
+    addPanelToggle(stage);
     let startup = "idle";
     if (source && !globalThis.android.apk.length) {
       if (source.installed) {
