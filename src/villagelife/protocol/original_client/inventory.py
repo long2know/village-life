@@ -6,6 +6,7 @@ from functools import cached_property
 import json
 
 from .catalog import OriginalDefinitions
+from . import shared_storage
 
 
 class InsufficientGems(ValueError):
@@ -105,10 +106,19 @@ class OriginalInventoryRules:
         ancestors = self._building_ancestors()
         for entity in state.get('world', {}).get('entities', []):
             if (entity.get('templateType') == 'container_type'
-                    and entity.get('position', {}).get('areaId') != state.get('areaId')):
+                    and (entity.get('templateId') in shared_storage.TEMPLATES
+                         or entity.get('position', {}).get('areaId') != state.get('areaId'))):
                 continue
-            if entity.get('localCreated') or entity.get('sourceWorkAreaId'):
+            # SCENE_STATE_V6: physical workshops, including original starter ones, supply build milestones.
+            if (entity.get('templateType') == 'workshop'
+                    or entity.get('localCreated') or entity.get('sourceWorkAreaId')):
                 found.update(ancestors.get((entity.get('templateType'), entity.get('templateId')), ()))
+        # Farm tiers are production prerequisites visible from every unlocked map.
+        # A completed physical farm, not the current view or stale stock, supplies
+        # these markers. No farm or plot is cloned into another area.
+        found.update(key for key, amount in self.farm_quantities(state).items() if amount)
+        found.update(material for material, amount in shared_storage.quantities(state).items()
+                     if amount and material in self.storage_materials)
         maximum = int(state.get('user', {}).get('maxAreaId', state.get('areaId', 0)))
         found.update(material for material, area in (('231', 1), ('232', 2), ('1536', 3))
                      if maximum >= area)
@@ -126,10 +136,42 @@ class OriginalInventoryRules:
         ancestors = self._building_ancestors()
         for entity in state.get('world', {}).get('entities', []):
             if (entity.get('templateType') != 'container_type'
+                    or entity.get('templateId') in shared_storage.TEMPLATES
                     or entity.get('position', {}).get('areaId') != state.get('areaId')):
                 continue
             for material in ancestors.get(('container_type', entity.get('templateId')), ()):
                 quantities[material] = quantities.get(material, 0) + 1
+        quantities.update({material: amount for material, amount in shared_storage.quantities(state).items()
+                           if material in quantities})
+        return quantities
+
+    @cached_property
+    def farm_materials(self) -> frozenset[str]:
+        return frozenset(str(row['materialType']) for row in self.defs.rows('building_type')
+                         if row.get('entityRef') in ('farm_building','fishing_hut','HuntingLodgeType'))
+
+    def farm_quantities(self, state: dict) -> dict[str, int]:
+        quantities = dict.fromkeys(self.farm_materials, 0)
+        ancestors = self._building_ancestors()
+        for entity in state.get('world', {}).get('entities', []):
+            kind = entity.get('templateType')
+            if kind not in ('farm_building','fishing_hut','HuntingLodgeType'):
+                continue
+            if not entity.get('serverPersisted', True) and not entity.get('localCreated'):
+                continue
+            # Authored farms are valid as well as locally built/imported ones.
+            try:
+                tier = int(entity['templateId'])
+                area = int(entity['position']['areaId'])
+            except (ValueError, KeyError, TypeError):
+                continue
+            if not 1 <= area <= min(3, int(state.get('user', {}).get('maxAreaId', 1))):
+                continue
+            if (kind == 'fishing_hut' and area != 2) or (kind == 'HuntingLodgeType' and area != 3):
+                continue
+            for material in ancestors.get((kind, tier), ()):
+                if material in quantities:
+                    quantities[material] = 1
         return quantities
 
     def requirement_quantity(self, state: dict, material: str, milestones: set[str]) -> Decimal:
@@ -137,6 +179,8 @@ class OriginalInventoryRules:
             return Decimal(str(state.get('user', {}).get('xp', 0)))
         if material in self.storage_materials:
             return Decimal(self.storage_quantities(state).get(material, 0))
+        if material in self.farm_materials:
+            return Decimal(self.farm_quantities(state).get(material, 0))
         return max(Decimal(str(state.get('inventory', {}).get(material, 0))),
                    Decimal(int(material in milestones)))
 
@@ -154,7 +198,8 @@ class OriginalInventoryRules:
         learning = state.get('materialLearning', {})
         milestones = self.milestones(state)
         storage = self.storage_quantities(state)
-        # Explicit zeros clear the previous area's storage markers in the client.
+        storage.update(self.farm_quantities(state))
+        # Shared storage tiers remain stable; explicit zeros clear other local markers.
         keys = set(inventory) | set(learning) | milestones | set(storage)
         result = []
         for raw in sorted(keys, key=int):

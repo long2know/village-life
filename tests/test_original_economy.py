@@ -19,6 +19,7 @@ class OriginalEconomyTests(unittest.TestCase):
         original_rows = self.rules.defs.rows
         rows = {
             'material_type': [
+                {'id': '700', 'name': 'Farm Marker', 'minPurchasable': '1', 'maxPurchasable': '99', 'unlockLevel': '1', 'gemsRatio': '0', 'coinsRatio': '0'},
                 {'id': '323', 'name': 'Gems', 'minPurchasable': '1', 'maxPurchasable': '99', 'unlockLevel': '1', 'gemsRatio': '0', 'coinsRatio': '0'},
                 {'id': '325', 'name': 'Coins', 'minPurchasable': '1', 'maxPurchasable': '99', 'unlockLevel': '1', 'gemsRatio': '0', 'coinsRatio': '0'},
                 {'id': '11', 'name': 'Wood', 'minPurchasable': '1', 'maxPurchasable': '10', 'unlockLevel': '1', 'gemsRatio': '2', 'coinsRatio': '3'}],

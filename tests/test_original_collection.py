@@ -101,7 +101,7 @@ class CollectionAcknowledgementTests(unittest.TestCase):
                            {'label': 'hours_per_year', 'value': '24'}],
                 'villager_type': [{'id': '1', 'name': 'Adult', 'minAge': '18',
                                    'maxAge': '55', 'maxEnergy': '40'}],
-                'material_type': [{'id': '323'}, {'id': '231'}],
+                'material_type': [{'id': '700'}, {'id': '323'}, {'id': '231'}],
             }
             defs.rows = lambda table: rows[table] if table in rows else original_rows(table)
             repo = SqliteSaveRepository(root/'save.sqlite')

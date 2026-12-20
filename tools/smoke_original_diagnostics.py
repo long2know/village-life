@@ -121,11 +121,12 @@ def run() -> None:
 
         # Reproduce the other capture's routed-but-sensitive paths. Completion
         # and empty local relations should work for a seeded normal village;
-        # malformed task data should validate as 400, and unknown work stays 501.
+        # malformed task data should validate as 400, and unsupported work
+        # (external device notifications are not available locally) stays 501.
         complete = rpc(owner, 'ClientUser/CompleteTutorial', {}, 'macro-ftue-1')
         relations = rpc(owner, 'ClientVillagerService/GetVillagerRelations', {}, 'macro-rel-1')
         invalid_task = rpc(owner, 'ClientTaskService/StartBuildingTask', {}, 'macro-task-1')
-        unknown = rpc(owner, 'ClientFriendService/GetFriends', {}, 'macro-unknown-1')
+        unknown = rpc(owner, 'ClientDeviceService/Push', {}, 'macro-unknown-1')
         if complete['code'] != 200 or relations['code'] != 200:
             raise AssertionError('Routed tutorial/relation handler failed')
         if invalid_task['code'] != 400 or unknown['code'] != 501:
@@ -148,7 +149,7 @@ def run() -> None:
         codes = {row['response_code'] for row in report['call_outcomes']}
         if not {200, 400, 409, 501}.issubset(codes):
             raise AssertionError('Diagnostic export did not capture each exercised outcome')
-        if not any(row['endpoint_shape'] == 'ClientFriendService/GetFriends'
+        if not any(row['endpoint_shape'] == 'ClientDeviceService/Push'
                    and row['response_status'] == 501 for row in report['records']):
             raise AssertionError('Unsupported RPC was not captured in missing-request report')
 

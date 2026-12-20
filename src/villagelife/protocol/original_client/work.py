@@ -8,7 +8,7 @@ import math
 import time
 import uuid
 from .catalog import OriginalDefinitions, matching
-from .daily import satisfy_wants
+from .wants import OriginalWantRules
 from .world import OriginalWorldRules
 from .inventory import OriginalInventoryRules, spend_gems
 from .buildings import OriginalBuildingRules
@@ -32,6 +32,7 @@ class OriginalWorkRules:
         self.world=OriginalWorldRules(defs)
         self.inventory=inventory or OriginalInventoryRules(defs)
         self.buildings=OriginalBuildingRules(defs,self.inventory)
+        self.wants=OriginalWantRules(defs,self.inventory)
 
     @staticmethod
     def _n(value):
@@ -85,14 +86,102 @@ class OriginalWorkRules:
         equipment = self.EQUIPMENT_TASKS.get(expected)
         source_field = equipment[0] if equipment else ('userFarmPlotId' if expected == '4' else 'userMaterialSourceId')
         source_id = data.get(source_field)
-        if (equipment or expected in {'3', '4'}) and not isinstance(source_id, str):
-            raise ValueError('Source identifier required')
+        if (equipment or expected == '4') and not isinstance(source_id, str):
+            if expected not in ('4', '8', '9') or source_id not in (None, 0):
+                raise ValueError('Source identifier required')
+        if expected == '3' and source_id is not None and not isinstance(source_id, str):
+            raise ValueError('Source identifier must be a string')
         if expected=='1' and source_id is not None and not isinstance(source_id,str):
             raise ValueError('Source identifier must be a string')
         actors=entities_for_id(state, villager, 'villager_type')
         if len(actors)!=1:raise ValueError('Villager not found in this world')
         actor=actors[0]
-        if self.world._area(actor)!=state['areaId']:raise ValueError('Villager in another village')
+        # The client may open a resource dialog from a different map.
+        # Resolve the actual task region from the selected resident, never from
+        # the camera. Explicit source IDs and all normal checks still apply.
+        work_area = self.world._area(actor)
+        view_area = int(state['areaId'])
+        requested_area = data.get('areaId')
+        if expected == '3' and work_area != view_area:
+            # Native gathering serializes source IDs as strings. Treat only
+            # explicit empty placeholders as missing, never a real unknown ID.
+            if source_id in ('0', '(null)', 'null'):
+                source_id = None
+                data = {**data, 'userMaterialSourceId': None}
+            if requested_area is None or (type(requested_area) is int and requested_area == 0):
+                requested_area = work_area
+        # V4.12.24: off-map hunting can omit the target area just like gathering.
+        if expected in ('1','4','8','9') and view_area != work_area:
+            if requested_area is None or (type(requested_area) is int and requested_area == 0):
+                requested_area = work_area
+        if type(requested_area) is not int or requested_area not in (work_area, view_area):
+            raise ValueError('Task area does not match the selected villager')
+        if work_area not in (1, 2, 3) or work_area > int(state.get('user', {}).get('maxAreaId', view_area)):
+            raise ValueError('Task village is not unlocked')
+        # Resolve absent equipment/plot only for a remote owned resident.
+        # Explicit real IDs remain subject to normal strict source validation.
+        if expected in ('4','8','9'):
+            missing = source_id is None or (type(source_id) is int and source_id == 0) or source_id in ('', '0', 'null', '(null)')
+            kind = {'4':'farming_plot','8':'fishing_boat','9':'HuntingSledType'}[expected]
+            parent = {'4':'farm_building','8':'fishing_hut','9':'HuntingLodgeType'}[expected]
+            if expected in ('8','9') and work_area != {'8':2,'9':3}[expected]:
+                raise ValueError('Task equipment belongs in a different village')
+            if missing and work_area == view_area:
+                raise ValueError('Source identifier required')
+            if work_area != view_area:
+                if not actor.get('serverPersisted',True) or str(actor.get('isCommunityVillager','false')).lower() in ('true','1'):
+                    raise ValueError('Selected worker is not an owned resident')
+                if not any(e.get('templateType') == parent and self.world._area(e) == work_area
+                           and e.get('serverPersisted',True) for e in state['world']['entities']):
+                    raise ValueError('Required production building is missing in task village')
+                jobs = [j for j in active_work(state) if j.get('status') in ('working','ready')]
+                for j in jobs:
+                    if (str(j.get('family')) == expected and j.get('villagerId') == villager
+                            and j.get('taskTypeId') == task_id and j.get('position',{}).get('areaId') == work_area
+                            and (missing or source_id == j.get('sourceId'))):
+                        linked = entities_for_id(state,j['sourceId'],kind)
+                        if len(linked)==1 and self.world._area(linked[0])==work_area and linked[0].get('serverPersisted',True):
+                            reply=copy.deepcopy(j.get('startResponse') or {})
+                            reply.update(workAreaId=j['id'],createdAt=j['createdAt'],completionTime=j['completionTime'],
+                                         villager={'id':villager},status=int(at>=j['completionTime']))
+                            return reply
+                if missing:
+                    occupied = {j.get('sourceId') for j in jobs}
+                    choices = [e for e in state['world']['entities']
+                               if e.get('templateType') == kind and self.world._area(e) == work_area
+                               and e.get('serverPersisted',True) and isinstance(e.get('id'),str)
+                               and e['id'] and e['id'] not in occupied and len(entities_for_id(state,e['id'])) == 1]
+                    if not choices:
+                        raise ValueError('No free production source in the task village')
+                    source_id=min(choices,key=lambda e:(math.hypot(float(e['position']['x'])-float(actor['position']['x']),
+                                                                float(e['position']['y'])-float(actor['position']['y'])),e['id']))['id']
+                    data={**data,source_field:source_id}
+        # Remote production is permitted; construction still requires the
+        # owner to view its own region (including event-specific gates).
+        if expected == '2' and (work_area != view_area or requested_area != work_area):
+            raise ValueError('View the building village before starting construction')
+        # A stale off-map material dialog can send StartGatheringTask again
+        # instead of View. Return the existing real job (no extra costs or
+        # replacement worker), for the same source or an unspecified source.
+        if expected == '3' and work_area != view_area and actor.get('serverPersisted', True) and str(actor.get('isCommunityVillager','false')).lower() not in ('true','1'):
+            from .remote_work_view import existing_remote_gathering
+            existing = existing_remote_gathering(state, self.defs, at, task_id, work_area, source_id, actor_id=villager)
+            if existing is not None:
+                return existing
+        # V4.12.4: remote material dialogs may omit the source ID. Choose a
+        # real, available source of the exact recipe in the worker's own area.
+        # Explicit IDs still go through the original strict validation.
+        if expected == '3' and work_area != view_area and not source_id:
+            from .remote_work_view import select_remote_gathering_source
+            source = select_remote_gathering_source(state, self.defs, actor, task_id, work_area)
+            source_id = source['id']
+            from .work_position import gathering_anchor
+            anchor = gathering_anchor(self.defs, source, task)
+            data = {**data, 'userMaterialSourceId':source_id, **anchor}
+        # MOUNTAIN_GAMEPLAY_V1: resolve verified sources before coordinate checks.
+        from .mountain_gameplay import normalize_gathering, validate_building_region
+        if expected == '3' and work_area == 3:
+            data, source_id = normalize_gathering(self, state, data, source_id, task_id, work_area)
         actor_type=self.world.current_villager_type(actor,at)
         if actor_type.get('canWork')!='1':raise ValueError('Villager cannot work at this life stage')
         excluded=task.get('excludeVillagerSet','0')
@@ -104,7 +193,7 @@ class OriginalWorkRules:
         upgrade_definition=None
         if family=='2':
             candidates=[v for v in state['world']['entities'] if v.get('templateType')=='building_task'
-                        and self.world._area(v)==state['areaId']
+                        and self.world._area(v)==work_area
                         and str(self.defs.item('building_task',v['templateId']).get('taskId'))==str(task_id)]
             candidates.sort(key=lambda item:math.hypot(float(item['position']['x'])-float(data.get('x',0)),
                                                         float(item['position']['y'])-float(data.get('y',0))))
@@ -112,6 +201,7 @@ class OriginalWorkRules:
             source=candidates[0];source_id=source['id']
             self.buildings.completion_definition(source)
         elif family=='6':
+            from .shared_storage import effective_template
             candidates=[]
             for upgrade in self.defs.rows('building_task'):
                 if str(upgrade.get('taskId'))!=str(task_id) or str(upgrade.get('parentId'))=='-1':continue
@@ -120,8 +210,8 @@ class OriginalWorkRules:
                 self.buildings.completion_definition({'templateId':int(upgrade['id'])})
                 for item in state['world']['entities']:
                     if (item.get('templateType')==previous['entityRef'] and
-                        int(item.get('templateId',-1))==int(previous['entityID']) and
-                        self.world._area(item)==state['areaId']):candidates.append((item,upgrade))
+                        int(effective_template(state, item))==int(previous['entityID']) and
+                        self.world._area(item)==work_area):candidates.append((item,upgrade))
             candidates.sort(key=lambda pair:math.hypot(float(pair[0]['position']['x'])-float(data.get('x',0)),
                                                         float(pair[0]['position']['y'])-float(data.get('y',0))))
             if not candidates:raise ValueError('No matching building available to upgrade')
@@ -129,11 +219,40 @@ class OriginalWorkRules:
         else:
             source_type = equipment[1] if equipment else {'3': 'material_source', '4': 'farming_plot', '1': 'workshop'}[expected]
             sources=[v for v in state['world']['entities'] if v.get('id')==source_id and v.get('templateType')==source_type]
+            if expected == '3':
+                # Off-map dialogs may have no instantiated source object. Only
+                # resolve an absent ID when the selected worker's unlocked village
+                # has exactly one authored source of this exact task. Never
+                # substitute an arbitrary source for a supplied invalid ID.
+                if not source_id:
+                    if work_area == view_area:
+                        raise ValueError('Source identifier required')
+                    sources = [entity for entity in state['world']['entities']
+                               if entity.get('templateType') == source_type
+                               and self.world._area(entity) == work_area
+                               and str(self.defs.item('material_source', entity['templateId'])['task']) == str(task_id)]
+                    if len(sources) != 1:
+                        raise ValueError('Remote gathering requires an unambiguous resource source')
+                    source_id = sources[0]['id']
+                elif not sources:
+                    # Area seeding may rename a duplicate authored ID. Recover
+                    # only its exact stored alias in the worker's own area.
+                    sources = [entity for entity in state['world']['entities']
+                               if entity.get('templateType') == source_type
+                               and entity.get('originalSeedId') == source_id
+                               and self.world._area(entity) == work_area]
+                    if len(sources) == 1:
+                        source_id = sources[0]['id']
+            if expected in ('4','8','9') and source_id and not sources and work_area != view_area:
+                sources=[entity for entity in state['world']['entities'] if entity.get('templateType')==source_type
+                         and entity.get('originalSeedId')==source_id and self.world._area(entity)==work_area]
+                if len(sources)==1:
+                    source_id=sources[0]['id']
             if expected=='1' and source_id is None:
                 sources = [
                     entity for entity in state['world']['entities']
                     if entity.get('templateType') == source_type
-                    and self.world._area(entity) == state['areaId']
+                    and self.world._area(entity) == work_area
                     and str(task['workAreaType']) in self.defs.item(
                         'workshop', entity['templateId'])['tableIDs'].split(',')
                 ]
@@ -141,16 +260,28 @@ class OriginalWorkRules:
                     float(item['position']['x'])-float(data.get('x',0)),
                     float(item['position']['y'])-float(data.get('y',0))))
             if not sources:raise ValueError('Source not found')
+            if work_area != view_area and expected == '1' and source_id is None and len(sources) != 1:
+                raise ValueError('Remote crafting requires an unambiguous workshop')
+            if source_id is not None and len(sources) != 1:
+                raise ValueError('Ambiguous task source')
             source=sources[0]
-        if self.world._area(source)!=state['areaId'] or data.get('areaId')!=state['areaId']:
-            raise ValueError('Task source must be in active area')
+        # SHARED_STORAGE_ALL_REGIONS_V3
+        if family in ('2', '6'):
+            from .shared_storage import validate_start
+            validate_start(state, source, upgrade_definition, self.defs)
+        if family in ('2','6'):
+            built = self.buildings.completion_definition(
+                {'templateId':int(upgrade_definition['id'])} if upgrade_definition else source)
+            validate_building_region(self.defs, built, work_area)
+        if self.world._area(source)!=work_area:
+            raise ValueError('Task source must be in the villager village')
         if family=='3':
             definition=self.defs.item('material_source',source['templateId'])
             if int(definition['task'])!=task_id:raise ValueError('Task does not match resource source')
         target_position = None
         if equipment:
             _, _, area, table, coordinates = equipment
-            if state['areaId'] != area:
+            if work_area != area:
                 raise ValueError('Task equipment belongs in a different village')
             target = next((row for row in self.defs.rows(table) if row.get('taskId') == str(task_id)), None)
             if target is None:
@@ -167,10 +298,29 @@ class OriginalWorkRules:
         if any(type(value) not in (int,float) or not math.isfinite(value) for value in position.values()):
             raise ValueError('Invalid task position')
         anchors = [(float(source['position']['x']), float(source['position']['y']))]
+        # REGIONAL_WORK_POSITION_V1: authored gathering offsets may exceed 200 units.
+        from .work_position import gathering_anchor
+        gather_anchor = gathering_anchor(self.defs, source, task) if family == '3' else None
+        if gather_anchor is not None:
+            anchors.append((gather_anchor['x'], gather_anchor['y']))
         if target_position is not None:
             anchors.append(target_position)
         if all(math.hypot(float(position['x']) - x, float(position['y']) - y) > 200 for x, y in anchors):
-            raise ValueError('Task position is not close to the source')
+            if work_area != view_area and family in {'1', '3', '4', '8', '9'}:
+                # A cross-map dialog may send camera-local coordinates. Only
+                # a verified source (or unique compatible workshop) can supply
+                # the authoritative task position; never teleport a villager.
+                position.update(gather_anchor or {'x':source['position']['x'], 'y':source['position']['y'],
+                                'rotation':source['position'].get('rotation', 0)})
+            else:
+                raise ValueError('Task position is not close to the source')
+        # Keep the original site even when the off-map camera happens to
+        # supply coordinates within the tolerance radius of the actual source.
+        if work_area != view_area and family == '3' and gather_anchor is not None:
+            position.update(gather_anchor)
+        if work_area != view_area and equipment and target_position is not None:
+            position.update(x=target_position[0], y=target_position[1],
+                            rotation=source['position'].get('rotation',0))
         for previous in active_work(state):
             if previous['status']=='harvested':continue
             if previous['villagerId']==villager and previous['status']=='working' and previous['completionTime']>at:
@@ -217,15 +367,24 @@ class OriginalWorkRules:
         for key,cost in costs.items():
             if self._n(state['inventory'].get(key,0))<cost:raise ValueError('Insufficient material for task')
         duration=self._duration(task,actor)
+        # Task 6 is the original 10-second tutorial water action. Riverside's
+        # Natural Spring Platform (59) reuses it in the normal world; old saves
+        # may also contain Basic River Platform (1). Normal gameplay is 60s.
+        # Keep the native task/source IDs, graphics, rewards and well timings.
+        if (family == '3' and task_id == 6 and str(source.get('templateId')) in {'1', '59'}
+                and str(definition.get('materialType')) == '6'):
+            duration = 60
         response={'createdAt':at,'completionTime':at+duration,
                   'workAreaId':'local-work-'+uuid.uuid4().hex,'villager':{'id':villager}}
         for key,cost in costs.items():
             if key not in self.inventory.starter_tools:
                 state['inventory'][key]=float(self._n(state['inventory'].get(key,0))-cost)
+        if work_area != view_area:
+            response['status']=int(at >= response['completionTime'])
         record={'id':response['workAreaId'],'status':'working','family':family,
                 'taskTypeId':task_id,'sourceId':source['id'],'villagerId':villager,
                 'createdAt':at,'completionTime':response['completionTime'],
-                'position':{**position,'areaId':state['areaId']},
+                'position':{**position,'areaId':work_area},
                 'rewards':[{'materialTypeId':int(row['materialType']),
                             'amount':float(self._n(row['quantity']))} for row in rewards],
                 'startResponse':copy.deepcopy(response),
@@ -233,6 +392,10 @@ class OriginalWorkRules:
         if family in {'2','6'} and source.get('templateType')=='building_task':
             record['sourceSnapshot']=copy.deepcopy(source)
         if upgrade_definition:record['upgradeDefinitionId']=int(upgrade_definition['id'])
+        from .shared_storage import upgrade_anchor
+        anchor = upgrade_anchor(state, record, self.defs)
+        if anchor is not None:
+            record['position'] = anchor
         state.setdefault('workAreas',{})[record['id']]=record
         state['revision']=int(state.get('revision',0))+1
         return response
@@ -242,23 +405,37 @@ class OriginalWorkRules:
         if not job:raise ValueError('Unknown work area')
         if data.get('taskTypeId')!=job['taskTypeId']:
             raise ValueError('Harvest task does not match assigned work')
-        if job['status']=='harvested':return copy.deepcopy(job['harvestResponse'])
+        from .shared_storage import storage_job_family
+        if (state.get('areaId') != self.world._area(job)
+                and storage_job_family(state, job, self.defs) is not None):
+            raise ValueError('Collect the shared storage upgrade in its originating village')
+        if job['status']=='cancelled':raise ValueError('Task was cancelled')
+        if job['status']=='harvested':
+            # A retransmission must never grant the reward a second time or
+            # overwrite the client's current inventory with an old snapshot.
+            answer=copy.deepcopy(job['harvestResponse'])
+            answer['inventory']=self.inventory.list_items(state)
+            return answer
         if at<job['completionTime']:raise ValueError('Task is not complete yet')
         for reward in job['rewards']:
             key=str(reward['materialTypeId'])
             state['inventory'][key]=float(self._n(state['inventory'].get(key,0))+
                                          self._n(reward['amount']))
         objects=self.buildings.complete(state,job) if job.get('family') in {'2','6'} else []
-        satisfied = []
+        # Crafting portable toys must notify the client immediately, just as
+        # building a play structure does. Limit reconciliation to this reward
+        # (or the just-completed play structure); never clear unrelated wants.
+        acquired = {int(reward['materialTypeId']) for reward in job['rewards']
+                    if self._n(reward['amount']) > 0}
         if objects and job.get('family') in {'2', '6'}:
             built = next(entity for entity in state['world']['entities'] if entity['id'] == objects[0]['id'])
             if built['templateType'] == 'fun_building':
-                activity = self.defs.item('fun_building', built['templateId'])['funActivity']
-                material = int(self.defs.item('fun_activity', activity)['materialType'])
-                people = {entity['id'] for entity in state['world']['entities']
-                          if entity.get('templateType') == 'villager_type'
-                          and self.world._area(entity) == self.world._area(built)}
-                satisfied = satisfy_wants(state, people, 3, at, material)
+                acquired.add(self.wants.fun_building_materials[int(built['templateId'])])
+        fun_materials = acquired.intersection(int(row['materialType'])
+                                             for row in self.defs.rows('fun_activity'))
+        fun_materials.update(acquired.intersection(self.wants.fun_building_materials.values()))
+        satisfied = (self.wants.clear_owned_fun_wants(state, at, fun_materials)
+                     if fun_materials else [])
         answer={'objects':objects,'inventory':self.inventory.list_items(state),
                 'SatisfiedWantModels':satisfied}
         job.update(status='harvested',harvestedAt=at,harvestResponse=copy.deepcopy(answer))
@@ -268,6 +445,7 @@ class OriginalWorkRules:
     def instant_complete(self,state:dict,data:dict,at:int)->dict:
         ident=data.get('workAreaId');job=state.get('workAreas',{}).get(ident)
         if not isinstance(job,dict):raise ValueError('Unknown work area')
+        if job.get('status')=='cancelled':raise ValueError('Task was cancelled')
         if job.get('status')=='harvested' or job.get('instantCompleteReceipt'):
             return {'completionTime':job['completionTime'],'inventory':self.inventory.list_items(state)}
         remaining=max(0,int(job['completionTime'])-at)
@@ -297,14 +475,29 @@ class OriginalWorkRules:
     def overlay(self, state: dict, at: int, area_id: int) -> list[dict]:
         result=[]
         for job in active_work(state):
-            if job.get('status') == 'harvested' or self.world._area(job) != area_id:
+            if job.get('status') in {'harvested', 'cancelled'} or self.world._area(job) != area_id:
                 continue
-            task=self.defs.item('task',job['taskTypeId'])
+            try:
+                task=self.defs.item('task',job['taskTypeId'])
+            except KeyError:
+                continue
+            from .work_position import projected_gather_position
+            from .shared_storage import upgrade_anchor
+            position = upgrade_anchor(state, job, self.defs) or projected_gather_position(state,self.defs,job,task)
             result.append({'id':job['id'],'templateType':'work_area','templateId':int(task['workAreaType']),
                            'taskTypeId':job['taskTypeId'],'serverPersisted':True,
-                           'position':copy.deepcopy(job['position']),
+                           'position':position,
                            'status':int(at>=job['completionTime']),
-                           'villagerId':job['villagerId'] if at<job['completionTime'] else '',
+                           'villagerId':job['villagerId'],  # completed task identity for native inbox
                            'userMaterialSourceId':job['sourceId'],
                            'createdAt':job['createdAt'],'completionTime':job['completionTime']})
+            # The native work_area parser reads the equipment-specific field
+            # for farming, fishing and hunting. Keep the legacy generic alias.
+            family=str(job.get('family', task.get('taskType','')))
+            source_field={'4':'userFarmPlotId','8':'userFishingBoatId',
+                          '9':'userHuntingSledId'}.get(family)
+            if source_field:
+                result[-1][source_field]=job['sourceId']
+        from .shared_storage import project_work
+        result.extend(project_work(state, self.defs, at, area_id))
         return result

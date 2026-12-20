@@ -6,6 +6,7 @@ FTUE checkpoint 217 into scenario 2 (area 1).
 """
 from __future__ import annotations
 from .collection_projection import project_entities
+from .scene_state_fix import project_fire_scene  # SCENE_STATE_V6
 import copy
 import json
 import time
@@ -35,6 +36,9 @@ class OriginalWorldRules:
         return int(float(self.global_value('hours_per_year')) * 3600)
 
     def current_age(self, character: dict, at: int) -> float:
+        # LOCAL_FINAL_JOURNEY_V1
+        if character.get('finalJourneyAt'):
+            at = min(at, int(character['finalJourneyAt']))
         elapsed = max(0, at - int(character.get('bornAt', at)))
         return float(character.get('startAge', 0)) + elapsed / self.seconds_per_year
 
@@ -118,6 +122,9 @@ class OriginalWorldRules:
         changed = False
         deleted_foundations = set(state.get('deletedFoundations', []))
         deleted_shelters = set(state.get('deletedShelters', []))
+        deleted_decor = set(state.get('deletedDecorItems', []))
+        deleted_sources = set(state.get('deletedMaterialSources', []))
+        deleted_fires = set(state.get('deletedFires', []))
         deleted_foundations.update(job.get('sourceId')
                                    for job in state.get('workAreas', {}).values()
                                    if job.get('family') == '2' and job.get('status') == 'harvested')
@@ -125,6 +132,9 @@ class OriginalWorldRules:
             ident = str(entity.get('id', ''))
             if (not ident or ident in existing or ident in deleted_foundations
                     or (entity.get('templateType') == 'shelter' and ident in deleted_shelters)
+                    or (entity.get('templateType') == 'decor_item' and ident in deleted_decor)
+                    or (entity.get('templateType') == 'material_source' and ident in deleted_sources)
+                    or (entity.get('templateType') == 'fire_type' and ident in deleted_fires)
                     or entity.get('templateType') == 'villager_type'
                     or self._area(entity) != area_id):
                 continue
@@ -188,6 +198,10 @@ class OriginalWorldRules:
                 for parent in ('jill','steve'):
                     if parent in by_ref:
                         actor['relations'].append({'villagerId':by_ref[parent]['id'],'type':0})
+        starter_birth = {'jill', 'steve', 'baby male', 'baby female'} <= set(by_ref)
+        if starter_birth:
+            for parent in ('jill', 'steve'):
+                by_ref[parent]['lastChildBornAt'] = at
         inventory={}
         for step in steps[:start]:
             if step['sequenceType']=='64':
@@ -223,6 +237,9 @@ class OriginalWorldRules:
                         'riverside_mountain':{'status':'not-fully-implemented'}}}
         if type(grant) is int and grant > 0:
             state['startingGemsGranted'] = grant
+        if starter_birth:
+            state['lastVillageBirthAt'] = at
+            state['starterBirthRecordedAt'] = at
         restore_starter_shields(self.defs, state)
         return state
 
@@ -277,6 +294,128 @@ class OriginalWorldRules:
             entity['templateId'] = int(kind['id'])
             entity['pregnant'] = int(str(entity.get('pregnant', 'false')).lower() in {'true', '1'})
 
+    @staticmethod
+    def project_rescued_residents(state: dict, entities: list[dict]) -> None:
+        """Project the verified adopted siblings as ordinary active residents.
+
+        Adoption is earned at chapter 45, not at the final chapter. Keep
+        canonical story metadata for quests; never promote the pre-adoption
+        scene actors or create a second copy of a rescued resident.
+        """
+        event = state.get('localRiverRescueV1', {})
+        if not isinstance(event, dict):
+            return
+        if (not event.get('adoptionEarnedAt') or not event.get('adoptedAt')
+                or not set(range(42, 46)).issubset(event.get('completed', []))):
+            return
+        adopted = event.get('adoptedIds')
+        if not isinstance(adopted, list) or len(adopted) != 3 or len(set(adopted)) != 3:
+            return
+        refs = {'WaterBabySister', 'WaterBaby1', 'WaterBaby2'}
+        roster = [p for p in state['world']['entities']
+                  if p.get('templateType') == 'villager_type'
+                  and p.get('id') in adopted
+                  and p.get('refId') in refs
+                  and p.get('acquisitionKind') == 'riverRescue'
+                  and p.get('serverPersisted') is True]
+        # An individual sibling can legitimately leave the village later.
+        # Only promote the matching still-owned records; no resurrection.
+        verified = {p['id']: p['refId'] for p in roster}
+        for person in entities:
+            if (person.get('templateType') == 'villager_type'
+                    and verified.get(person.get('id')) == person.get('refId')
+                    and person.get('refId') in refs
+                    and person.get('acquisitionKind') == 'riverRescue'
+                    and person.get('serverPersisted') is True
+                    and str(person.get('specialType')) == '2'):
+                person['specialType'] = 0
+
+    @staticmethod
+    def project_open_travel_paths(world: dict, entities: list[dict]) -> None:
+        """Do not re-send completed story obstacles as visible map objects.
+        Keep the authored story records in the save for progression bookkeeping.
+        The native scenario owns the unlocked travel interaction.
+        """
+        maximum = int(world.get('user', {}).get('maxAreaId', 1))
+        entities[:] = [row for row in entities if not (
+            maximum >= 3 and row.get('templateType') == 'story_object'
+            and row.get('refId') == 'mountain'
+            and row.get('position', {}).get('areaId') == 2)]
+
+    def project_regional_farms(self, world: dict, area_id: int, entities: list[dict]) -> None:
+        """Expose real off-map production objects to the client model only.
+
+        Keep original region/ID/coordinates. Buildings retain persisted flags;
+        remote material sources use the native region-aware registration path.
+        Never add these wire copies to the save or expose locked-region objects.
+        """
+        maximum = min(3, int(world.get('user', {}).get('maxAreaId', area_id)))
+        seen = {e.get('id') for e in entities}
+        eligible = []
+        parents = {'farm_building': 'farm_building', 'farming_plot': 'farm_building',
+                   'fishing_hut': 'fishing_hut', 'fishing_boat': 'fishing_hut',
+                   'material_source': 'material_source', 'workshop': 'workshop',
+                   'HuntingLodgeType': 'HuntingLodgeType', 'HuntingSledType': 'HuntingLodgeType'}
+        built = set()
+        for e in world['world']['entities']:
+            kind = e.get('templateType')
+            if kind not in parents:
+                continue
+            try:
+                region, tier = int(e['position']['areaId']), int(e['templateId'])
+                self.defs.item(kind, tier)
+            except (KeyError, ValueError, TypeError):
+                continue
+            if not 1 <= region <= maximum or region == area_id:
+                continue
+            if parents[kind] == 'fishing_hut' and region != 2:
+                continue
+            if parents[kind] == 'HuntingLodgeType' and region != 3:
+                continue
+            if not e.get('serverPersisted', True) and not e.get('localCreated'):
+                continue
+            if not isinstance(e.get('id'), str) or not e['id']:
+                continue
+            if kind == 'material_source':
+                from .work_position import gathering_anchor
+                try:
+                    task = self.defs.item('task', self.defs.item(kind, tier)['task'])
+                except (KeyError, ValueError, TypeError, StopIteration):
+                    continue
+                if gathering_anchor(self.defs, e, task) is None:
+                    continue
+            if kind == parents[kind]:
+                built.add((region, kind))
+            eligible.append((e, region, tier))
+        for e, region, tier in eligible:
+            if (region, parents[e['templateType']]) not in built or e['id'] in seen:
+                continue
+            row = copy.deepcopy(e)
+            row['templateId'] = tier
+            row['position']['areaId'] = region
+            row['position']['id'] = str(row.get('positionId') or row['position'].get('id') or row['id']+'-position')
+            # V4.12.7: the native material-source loader skips persisted terrain
+            # outside full startup. Only this real off-map wire copy is marked
+            # non-persisted so the region-aware native loader can register it.
+            # Canonical sources and other production objects stay unchanged.
+            row['serverPersisted'] = e['templateType'] not in (
+                'material_source', 'fishing_hut', 'fishing_boat')
+            entities.append(row)
+            seen.add(row['id'])
+
+    def project_work_models(self, world, at, area_id, entities, *, include_remote=True):
+        from .work import OriginalWorkRules
+        from .remote_work_view import project_remote_work, project_remote_sources
+        # Canonical active jobs override historical world entity snapshots.
+        entities[:]=[e for e in entities if e.get('templateType')!='work_area']
+        local=OriginalWorkRules(self.defs).overlay(world, at, area_id)
+        remote=project_remote_work(world,self.defs,at,area_id,entities+local) if include_remote else []
+        entities.extend(project_remote_sources(world,self.defs,area_id,entities,remote))
+        seen={e.get('id') for e in entities}
+        for row in local+remote:
+            if row['id'] not in seen:
+                entities.append(row);seen.add(row['id'])
+
     def startup(self, world: dict, at:int) -> dict:
         output = {key: copy.deepcopy(value) for key, value in world['world'].items() if key != 'entities'}
         area_id = world['areaId']
@@ -294,12 +433,22 @@ class OriginalWorldRules:
                 output['camera'] = {'x': shrine['x'], 'y': shrine['y'], 'zoom': 1}
         self.project_relations(world, output['entities'])
         self.project_life_stages(output['entities'], at)
+        self.project_rescued_residents(world, output['entities'])
         self.project_skills(output['entities'])
         output['entities'] = project_entities(output['entities'], self.defs, world)
+        project_fire_scene(output['entities'], at)
+        # REGIONAL_WORKER_PROJECTION_V2: use same position when entering the game.
+        from .worker_projection import project_local_gatherers
+        project_local_gatherers(world, self.defs, at, area_id, output['entities'])
+        self.project_work_models(world, at, area_id, output['entities'])
+        self.project_regional_farms(world, area_id, output['entities'])
+        self.project_open_travel_paths(world, output['entities'])
+        from .server_regional_sync import observe_world
+        observe_world(world, area_id, 'startup', output['entities'])
         return {'world':output,'user':{**world['user'],'loginAt':at},
                 'OfflineConsumptionMessageModel':[]}
 
-    def area_content(self, world:dict, area_id:int, at:int)->dict:
+    def area_content(self, world:dict, area_id:int, at:int, *, inspect_only=False)->dict:
         if type(area_id) is not int or area_id!=world['areaId']:
             raise NotImplementedError('Other area content needs verified original state projection')
         # LoadMyWorld first creates the static scene from client assets. In its
@@ -317,8 +466,10 @@ class OriginalWorldRules:
                     (e.get('templateType') == 'villager_type' or self._area(e) == area_id)]
         self.project_relations(world, entities)
         self.project_life_stages(entities, at)
+        self.project_rescued_residents(world, entities)
         self.project_skills(entities)
         entities = project_entities(entities, self.defs, world)
+        project_fire_scene(entities, at)
         editable={'fun_building','container_type','workshop','fire_type','decor_item',
                   'material_source','shelter','farm_building','farming_plot','building_task','HuntingLodgeType','fishing_hut','fishing_boat','HuntingSledType'}
         for entity in entities:
@@ -331,6 +482,25 @@ class OriginalWorldRules:
             if entity.get('templateType') in editable and isinstance(entity.get('position'),dict):
                 entity['position']['id']=str(entity.get('positionId') or
                     entity['position'].get('id') or entity['id']+'-position')
-        from .work import OriginalWorkRules
-        entities += OriginalWorkRules(self.defs).overlay(world, at, area_id)
+        # RIVER_RESCUE_V6_8
+        event = world.get('localRiverRescueV1', {})
+
+        if int(event.get('stage', 0)) in (44, 45):
+            for entity in entities:
+                if (
+                    entity.get('templateType') == 'decor_item'
+                    and str(entity.get('templateId')) == '160'
+                    and entity.get('localCreated')
+                ):
+                    entity['serverPersisted'] = True
+
+        # Position working villagers even on direct inspection/refresh replies.
+        from .worker_projection import project_local_gatherers
+        project_local_gatherers(world, self.defs, at, area_id, entities)
+        self.project_work_models(world, at, area_id, entities, include_remote=not inspect_only)
+        if not inspect_only:
+            self.project_regional_farms(world, area_id, entities)
+        self.project_open_travel_paths(world, entities)
+        from .server_regional_sync import observe_world
+        observe_world(world, area_id, 'inspect' if inspect_only else 'travel', entities)
         return {'areaJson':{'entities':entities},'user':dict(world['user'])}

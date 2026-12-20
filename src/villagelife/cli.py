@@ -3,10 +3,12 @@ from __future__ import annotations
 import argparse
 import errno
 import json
+import logging
 import os
 import sqlite3
 import subprocess
 import sys
+import threading
 import uuid
 from pathlib import Path
 from villagelife.core.errors import InvalidAction, SaveBackupError, SaveSchemaError
@@ -359,6 +361,66 @@ def main(argv: list[str] | None = None) -> int:
             from villagelife.protocol.original_client.assets import ClientAssets
             original = OriginalClientGame(repo, OriginalDefinitions(args.game_tables),
                                           selected_village=args.local_village_id)
+            # Standalone vl_boot enables the offline local mobile catalogue in
+            # dating responses. The portable-mobile session flag is not
+            # ported: repo sessions.py has no portable_mobile attribute.
+            original.dating.local_mobile_catalogue = True
+            # Single local game: serialize the original client's login,
+            # community and gameplay RPCs. Its native call slot counter wraps
+            # at 1..999, so extend the transaction key beyond the wire ID and
+            # retire rolling reply bodies well outside the 499-slot window.
+            from villagelife.protocol.original_client.rpc_slots import RpcSlots
+            from villagelife.persistence.v7_maintenance import (compact_startup,
+                                                                  trim_rolling_replies)
+            original.v22_rpc_slots = RpcSlots()
+            try:
+                compact_startup(repo)
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    'V7 maintenance skipped; existing save retained')
+            request_lock = threading.RLock()
+            original_login = original.login
+            original_process = original.process
+            original_community = original.community.process
+            last_trim = [None, 0]
+
+            def login(request):
+                with request_lock:
+                    response = original_login(request)
+                    if response.get('code') == 200:
+                        last_trim[:] = [None, 0]
+                    return response
+
+            def process(request):
+                with request_lock:
+                    return original_process(request)
+
+            def community(request):
+                with request_lock:
+                    return original_community(request)
+
+            def after_response(request):
+                # If another request is already being handled, do not compete.
+                if not request_lock.acquire(blocking=False):
+                    return
+                try:
+                    slots = original.v22_rpc_slots
+                    high = slots.high or 0
+                    if high >= 2000 and (last_trim[0] != slots.token
+                                         or high - last_trim[1] >= 1024):
+                        identity = original.sessions.authenticate(request)
+                        if identity.session_token != slots.token:
+                            return
+                        trim_rolling_replies(repo, identity, high)
+                        last_trim[:] = [slots.token, high]
+                except Exception:
+                    logging.getLogger(__name__).exception('V7 RPC maintenance skipped')
+                finally:
+                    request_lock.release()
+
+            original.login, original.process = login, process
+            original.community.process = community
+            original.v7_after_response = after_response
             if args.xapk or args.obb or args.inventory:
                 assets = ClientAssets(xapk=args.xapk, obb=args.obb, inventory=args.inventory)
         elif args.xapk or args.obb or args.inventory or args.local_village_id:

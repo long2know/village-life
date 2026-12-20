@@ -34,8 +34,13 @@ class Definitions:
             ],
             'material_category': [{'id':'8','parentId':'41'}],
             'material_type': [
-                {'id':'6','xpRewardPerUnitConsumed':'2'}, {'id':'107','xpRewardPerUnitConsumed':'4','categoryId':'8'},
-                {'id':'16','categoryId':'8','unlockLevel':'3'},
+                {'id':'6','xpRewardPerUnitConsumed':'2'},
+                {'id':'107','xpRewardPerUnitConsumed':'4','categoryId':'8',
+                 'library':'assets/graphics/environment/resource_types/strawberry.swf',
+                 'area':'1','unlockLevel':'0','keysRequired':'0','seasonal':'0'},
+                {'id':'16','categoryId':'8','unlockLevel':'3',
+                 'library':'assets/graphics/environment/resource_types/blackberry.swf',
+                 'area':'1','keysRequired':'0','seasonal':'0'},
                 {'id':'487'}, {'id':'231'},
             ],
             'user_level': [{'levelNumber':'3','villagerXPCapacity':'28'}],
@@ -115,11 +120,11 @@ class DailyLifeTests(unittest.TestCase):
         self.state['inventory']['16'] = 4
         self.baby.update(startAge=4, templateId=16)
         first, = self.generate('Food')
-        self.assertEqual(first['MaterialID'], 107)
+        self.assertEqual(first['MaterialID'], 16)
         self.assertEqual(self.generate('Food', 1100), [first])
         satisfy_wants(self.state, {'caregiver'}, 2, 1100)
-        second, = self.generate('Food', 1700)
-        self.assertEqual(second['MaterialID'], 16)
+        second, = self.generate('Food', 2000)
+        self.assertEqual(second['MaterialID'], 107)
         shelter = [wish for wish in self.generate('Shelter') if wish['wantableCategoryType'] == 6]
         self.assertEqual([wish['VillagerStringID'] for wish in shelter], ['caregiver'])
         later = self.generate('Shelter', 1000+86400)
@@ -138,6 +143,9 @@ class DailyLifeTests(unittest.TestCase):
         self.assertEqual(self.baby['xp'], 28)
         self.assertEqual(self.rules.interactive.perform(self.state,data,1001),reply)
         self.assertFalse(any(w['MaterialID']==494 for w in self.generate('Interactive',1002)))
+        # A villager at the XP cap is not offered food wishes; reset the baby's
+        # XP so the grown-child food wish can be observed.
+        self.baby['xp'] = 0
         self.assertTrue(any(w['VillagerStringID']=='baby' and w['MaterialID']==107
                             for w in self.generate('Food',1000+4*86400)))
 
@@ -151,10 +159,10 @@ class DailyLifeTests(unittest.TestCase):
                                     {'villagerId':'caregiver','shelterBedId':'bed'},1000)
         self.assertEqual(result['SatisfiedWantModels'][0]['WantId'],wish['WantId'])
         self.rules.on_login(self.state,1000)
-        self.rules.on_login(self.state,1800)
+        self.rules.on_login(self.state,4600)
         self.assertEqual(self.state['offlineConsumption'],
                          {'FoodQuantity':1,'DrinksQuantity':1,'TotalXp':6})
-        self.rules.on_login(self.state,1801)
+        self.rules.on_login(self.state,4601)
         self.assertEqual((self.state['inventory']['6'],self.state['inventory']['107']),(4,4))
         view = copy.deepcopy(self.adult)
         self.rules.daily.recover_energy(view,1360)
@@ -170,8 +178,8 @@ class DailyLifeTests(unittest.TestCase):
         satisfy_wants(self.state, {'caregiver'}, 2, 1100)
         satisfy_wants(self.state, {'caregiver'}, 1, 1150)
         self.state = json.loads(json.dumps(self.state))
-        self.assertEqual(self.generate('Food', 1699), [])
-        next_food, = self.generate('Food', 1700)
+        self.assertEqual(self.generate('Food', 1999), [])
+        next_food, = self.generate('Food', 2000)
         self.assertNotEqual(next_food['WantId'], food['WantId'])
         self.assertEqual(self.generate('Water', 1749), [next_food])
         next_water = next(w for w in self.generate('Water', 1750)
