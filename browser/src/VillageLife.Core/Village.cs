@@ -1,6 +1,6 @@
 namespace VillageLife.Core;
 
-public sealed class Village
+public sealed partial class Village
 {
     private const long MealInterval = 95_000;
     private const long MaximumClock = 253_402_300_000_000;
@@ -47,25 +47,29 @@ public sealed class Village
 
     public static Village Open(string json) => new(VillageSaves.Read(json));
     public string Save() => VillageSaves.Write(state);
+    public long Revision => state.Revision;
 
     public VillageView View(long now)
     {
         // Reads project the clock without changing the checkpoint or revision.
         var view = new Village(At(now));
-        return new(view.state.Clock, view.state, view.Capacity, view.Chapter(), Sites.Select(view.Describe).ToArray());
+        return new(view.state.Clock, view.state, view.Capacity, view.Chapter(),
+            Sites.Select(view.Describe).ToArray(), view.Guide());
     }
 
     public Turn Act(string verb, string site, string resident, string value, long now)
     {
         var next = new Village(At(now));
-        var result = verb switch
-        {
-            "start" => next.Start(site, resident),
-            "collect" => next.Collect(site),
-            "cancel" => next.Cancel(site),
-            "rename" => next.Rename(resident, value),
-            _ => new(false, "That action is not available."),
-        };
+        var result = next.state.Opening is { Stage: not OpeningStage.FreePlay } opening
+            ? next.PlayOpening(opening, verb, site, resident, value)
+            : verb switch
+            {
+                "start" => next.Start(site, resident),
+                "collect" => next.Collect(site),
+                "cancel" => next.Cancel(site),
+                "rename" => next.Rename(resident, value),
+                _ => new(false, "That action is not available."),
+            };
         if (result.Changed)
             state = next.state with { Revision = state.Revision + 1 };
         return result;
@@ -75,6 +79,10 @@ public sealed class Village
     {
         CheckClock(now);
         now = Math.Max(now, state.Clock);
+        // Long breaks during the introduction must not spend supplies the player hasn't learned to gather.
+        if (state.Opening is { Stage: not OpeningStage.FreePlay })
+            return state with { Clock = now, NextMeal = now + MealInterval };
+
         var stock = state.Stock;
         var morale = state.Morale;
         var nextMeal = state.NextMeal;
@@ -111,6 +119,10 @@ public sealed class Village
 
     private string Gate(string site) => site switch
     {
+        _ when state.Opening?.Stage == OpeningStage.Founders => "Confirm both founders first.",
+        _ when state.Opening?.Stage == OpeningStage.Shelter && site != "home" => "Settle both founders in the cabin first.",
+        _ when state.Opening?.Stage is OpeningStage.ShelterComplete or OpeningStage.WaterComplete => "Continue from the journal first.",
+        _ when state.Opening?.Stage == OpeningStage.GatherWater && site != "spring" => "Gather water at the spring first.",
         "bridge" when !state.Home => "Build the cottage first.",
         "fish" or "garden" when !state.Crossing => "Repair the bridge to reach the far bank.",
         "family" when !state.Garden => "Plant the garden before growing the household.",
@@ -119,6 +131,10 @@ public sealed class Village
 
     private SiteView Describe(Site site)
     {
+        if (site.Id == "home" && state.Opening is not null)
+            return new(site.Id, "Wayside cabin", state.Home ? "Both founders live here." : "There is room for two by the hearth.",
+                site.X, site.Y, state.Home ? "" : "Move in", Gate(site.Id), 0, "", Stock.Empty, Stock.Empty, null);
+
         var work = state.Work.FirstOrDefault(item => item.Site == site.Id);
         var job = work is null ? JobAt(site.Id) : Jobs[work.Job];
         return new(site.Id, site.Title, site.Description, site.X, site.Y, job?.Verb ?? "",
@@ -249,7 +265,7 @@ public sealed class Village
 
     internal static void Validate(VillageSave save)
     {
-        if (save.Version != 1 || save.Revision is < 0 or >= int.MaxValue ||
+        if ((save.Version, save.Opening) is not ((1, null) or (2, not null)) || save.Revision is < 0 or >= int.MaxValue ||
             save.Clock is < 0 or > MaximumClock || save.NextMeal <= save.Clock ||
             save.NextMeal > save.Clock + MealInterval || save.Morale is < 0 or > 100 ||
             save.Stock is null || save.Stock != save.Stock.Fit(save.Home ? 24 : 12) ||
@@ -267,6 +283,9 @@ public sealed class Village
                 (i < 2 ? person.GrownAt != 0 : person.GrownAt <= 0 || person.GrownAt > save.Clock + 60_000))
                 throw new InvalidDataException("The save contains an invalid resident.");
         }
+
+        if (save.Opening is { } opening)
+            ValidateOpening(save, opening);
 
         var village = new Village(save);
         var sites = new HashSet<string>(StringComparer.Ordinal);

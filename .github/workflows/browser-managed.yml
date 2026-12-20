@@ -1,0 +1,48 @@
+name: Managed browser image
+
+on:
+  pull_request:
+    branches: [dev]
+    paths: ["browser/**", ".github/workflows/browser-managed.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  managed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: browser
+    env:
+      COMPOSE_FILE: compose.managed.yaml
+      BASE_URL: /village-life
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '11.0.x'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24
+      - name: Check simulation and saved progress
+        run: dotnet run --project tests/VillageLife.Checks -c Release
+      - name: Build and exercise the single image
+        run: |
+          export DOCKER_DATA="$RUNNER_TEMP/managed-data" PUID="$(id -u)" PGID="$(id -g)"
+          mkdir -p "$DOCKER_DATA/games/village-life/managed"
+          trap 'docker compose down' EXIT
+          docker compose up -d --build --wait --wait-timeout 120
+          node tests/managed-browser.mjs "http://127.0.0.1:8917$BASE_URL/"
+          test -s "$DOCKER_DATA/games/village-life/managed/village-life.sqlite3"
+          docker image save village-life-managed:local | gzip > "$RUNNER_TEMP/village-life-managed.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: village-life-managed
+          path: ${{ runner.temp }}/village-life-managed.tar.gz
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error

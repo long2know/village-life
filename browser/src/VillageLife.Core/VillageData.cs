@@ -17,11 +17,13 @@ public sealed record Stock(int Food, int Water, int Wood)
 public sealed record Resident(string Id, string Name, string Skill, long GrownAt);
 public sealed record Work(string Job, string Site, string Resident, long Start, long End, Stock Pending);
 public sealed record VillageSave(int Version, long Revision, long Clock, long NextMeal, int Morale,
-    Stock Stock, bool Home, bool Crossing, bool Garden, Resident[] Residents, Work[] Work);
+    Stock Stock, bool Home, bool Crossing, bool Garden, Resident[] Residents, Work[] Work,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] OpeningProgress? Opening = null);
 
 public sealed record SiteView(string Id, string Title, string Description, double X, double Y,
     string Action, string Lock, int Seconds, string Skill, Stock Cost, Stock Reward, Work? Work);
-public sealed record VillageView(long Now, VillageSave Village, int Capacity, int Chapter, SiteView[] Sites);
+public sealed record VillageView(long Now, VillageSave Village, int Capacity, int Chapter, SiteView[] Sites,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] OpeningGuide? Guide);
 public sealed record Turn(bool Changed, string Message);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,

@@ -53,7 +53,7 @@ export class World {
   }
 
   center() {
-    this.zoom = 1;
+    this.zoom = this.guided ? 1.9 : 1;
     this.pan = [0, 0];
   }
 
@@ -66,7 +66,7 @@ export class World {
 
   project(x, y, z = 0) {
     const s = Math.min(this.width / 20.8, this.height / 11.6) * this.zoom;
-    const a = x - 5.5, b = y - 4.5;
+    const a = x - (this.guided ? 3.55 : 5.5), b = y - (this.guided ? 5 : 4.5);
     return [this.width * .5 + this.pan[0] + (a - b * .48) * s,
       this.height * .5 + this.pan[1] + (a * .24 + b * .54 - z) * s];
   }
@@ -156,9 +156,9 @@ export class World {
     }
   }
 
-  cottage(x, y, built, time) {
+  cottage(x, y, built, time, beds = null) {
     this.oval(x + .08, y + .18, .028, .92, .58, 0x789460);
-    if (!built) {
+    if (!built && beds === null) {
       this.flat(x - .61, y - .4, 1.22, .8, .045, 0xbfa27a);
       this.flat(x - .54, y - .31, 1.08, .63, .05, 0xcdba90);
       for (const a of [-.57, .54]) for (const b of [-.32, .34])
@@ -170,11 +170,12 @@ export class World {
     this.polygon([[x + .65, y - .54, .73], [x + .65, y + .53, .73], [x + .65, y - .03, 1.24]], 0x9c503e);
     this.polygon([[x - .78, y + .53, .73], [x + .65, y + .53, .73], [x + .65, y + .53, .64], [x - .78, y + .53, .64]], 0x854b3d);
     this.polygon([[x - .18, y + .421, .045], [x + .12, y + .421, .045], [x + .12, y + .421, .48], [x - .18, y + .421, .48]], 0x6b4936);
-    for (const dx of [-.5, .28]) {
+    for (const [index, dx] of [-.5, .28].entries()) {
       this.polygon([[x + dx, y + .428, .33], [x + dx + .15, y + .428, .33],
-        [x + dx + .15, y + .428, .53], [x + dx, y + .428, .53]], 0xf8d67c);
+        [x + dx + .15, y + .428, .53], [x + dx, y + .428, .53]], beds === null || index < beds ? 0xf8d67c : 0x473b34);
     }
     this.box(x + .30, y - .13, .18, .15, .95, .42, 0xe1b187, 0x966850, 0x78503e);
+    if (!built) return;
     const smoke = (time % 1800) / 1800;
     this.oval(x + .39 + smoke * .28, y - .09, 1.46 + smoke * .52, .08 + .08 * smoke, .06 + .06 * smoke, 0xb3c4a1, true);
   }
@@ -207,7 +208,7 @@ export class World {
       this.box(4.65, 1.19, .58, .18, .03, .15, 0xcd955e, 0x906140, 0xa76f47);
       this.box(4.83, 1.42, .61, .18, .03, .14, 0xd6a06b, 0x906140, 0xa76f47);
     });
-    add(4, 5, () => this.cottage(4, 5, state.home, time));
+    add(4, 5, () => this.cottage(4, 5, state.home, time, state.opening?.housed.length));
     add(6.4, 3, () => {
       const deck = state.crossing ? 17 : 4;
       for (let i = 0; i < deck; i++) {
@@ -267,8 +268,12 @@ export class World {
     if (fraction) plane(-.29, -.29 + .58 * fraction, .764, .066, fraction === 1 ? 0xf3ce82 : 0x9bd3bc);
   }
 
-  draw(view, selected, time) {
+  draw(view, selected, time, now = view.now) {
     const { canvas, gl } = this;
+    if (this.guided !== !!view.guide) {
+      this.guided = !!view.guide;
+      this.center();
+    }
     this.width = canvas.clientWidth;
     this.height = canvas.clientHeight;
     if (!this.width || !this.height) return;
@@ -281,7 +286,8 @@ export class World {
     }
     this.points.length = 0;
     this.land(time);
-    const site = view.sites.find(item => item.id === selected);
+    const focus = view.guide?.target ?? selected;
+    const site = view.sites.find(item => item.id === focus);
     this.oval(site.x, site.y, .025, .82, .57, 0xe6d19b);
     this.oval(site.x, site.y, .029, .73, .48, 0xaabd7a);
     const items = this.places(view.village, time);
@@ -289,16 +295,25 @@ export class World {
     view.village.residents.forEach((resident, i) => {
       const work = view.village.work.find(item => item.resident === resident.id);
       const target = work && view.sites.find(item => item.id === work.site);
-      const homeX = 3.1 + i * .51, homeY = 6.55 + i % 2 * .38;
-      const walk = target ? clamp((view.now - work.start) / 950, 0, 1) : 0;
+      const settled = view.village.opening?.housed.includes(resident.id);
+      const homeX = settled ? 3.7 + i * .55 : 3.1 + i * .51;
+      const homeY = settled ? 5.85 : 6.55 + i % 2 * .38;
+      const walk = target ? clamp((now - work.start) / 950, 0, 1) : 0;
       const x = homeX + ((target?.x ?? homeX) + .40 - homeX) * walk;
       const y = homeY + ((target?.y ?? homeY) + .54 - homeY) * walk;
       const color = [0xbd6f57, 0x477a92, 0xb38434, 0x876d9d][i];
       items.push([y + x * .30, () => this.resident(x, y, color, resident.grownAt <= view.now, time, walk > 0 && walk < 1)]);
+      if (work?.job === "draw" && walk === 1 && view.village.opening) {
+        items.push([y + x * .30 + .05, () => {
+          this.box(x + .18, y, .22, .18, .02, .2, 0xae7545, 0x83502d, 0x603920);
+          if (now >= work.end) this.oval(x + .29, y + .08, .23, .09, .07, 0x9ae8ea);
+          else this.oval(x + .29, y + .08, .48 - time % 750 / 3000, .034, .053, 0x9ae8ea, true);
+        }]);
+      }
       if (work) indicators.push([x, y, work]);
     });
     items.sort(([a], [b]) => a - b).forEach(([, paint]) => paint());
-    for (const [x, y, work] of indicators) this.workIndicator(x, y, work, view.now);
+    for (const [x, y, work] of indicators) this.workIndicator(x, y, work, now);
     gl.clearColor(.18, .35, .31, 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.uniform2f(this.size, this.width, this.height);

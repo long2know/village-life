@@ -1,4 +1,5 @@
-import { openCheckpoints } from "./checkpoints.js";
+import { openSession } from "./checkpoints.js";
+import { createAudio } from "./audio.js";
 import { World } from "./world.js";
 
 const id = name => document.getElementById(name);
@@ -20,7 +21,8 @@ const duration = (end, now) => Math.max(0, Math.ceil((end - now) / 1000));
 const formatStock = stock => Object.keys(supplies)
   .filter(key => stock[key]).map(key => `${stock[key]} ${supplies[key]}`).join(", ");
 
-let api, world, checkpoint, view, redraw, refresh;
+let api, world, session, view, redraw, refresh, playCue;
+let pending = false;
 let selectedSite = "pine", selectedResident = "bram", renaming = null;
 let workerOptions = "";
 const siteButtons = new Map();
@@ -35,6 +37,14 @@ function button(text, action) {
 }
 
 function chooseSite(site) {
+  if (pending) return;
+  if (view.guide) {
+    const reason = view.sites.find(item => item.id === site).lock;
+    if (reason) {
+      set("notice", reason);
+      return;
+    }
+  }
   selectedSite = site;
   set("notice", "");
   update();
@@ -53,21 +63,60 @@ function setupSites() {
   }
 }
 
+function journal() {
+  const form = id("founders"), next = id("guide-action");
+  const guide = view.guide;
+  form.hidden = !guide?.founder;
+  if (!guide) {
+    next.hidden = true;
+    id("work-panel").hidden = false;
+    set("chapter", view.chapter === 5 ? "Chapter complete" : `Village journal / ${view.chapter + 1}`);
+    set("goal", chapterNames[view.chapter][0]);
+    set("goal-detail", chapterNames[view.chapter][1]);
+    return;
+  }
+
+  const { title, detail, target, founder } = guide;
+  set("chapter", "Village journal / First night");
+  set("goal", title);
+  set("goal-detail", detail);
+  id("work-panel").hidden = selectedSite !== target;
+  next.hidden = !!founder || selectedSite === target;
+  if (founder) {
+    const person = view.village.residents.find(item => item.id === founder);
+    const input = id("founder-name");
+    if (input.dataset.founder !== person.id) {
+      input.dataset.founder = person.id;
+      input.value = person.name;
+      set("founder-label", `Founder ${view.village.opening.named.length + 1} of 2`);
+    }
+  } else if (!next.hidden) {
+    next.dataset.site = target ?? "";
+    set("guide-action", target ? `Select ${view.sites.find(site => site.id === target).title}` :
+      view.village.opening.stage === "WaterComplete" ? "Explore the valley" : "Continue");
+  }
+}
+
 function update() {
-  view = JSON.parse(api.Read(Date.now()));
+  view = JSON.parse(api.Read(session.now()));
   const { village, now, capacity } = view;
+  const { opening } = village;
+  const target = view.guide?.target;
+  const guided = !!view.guide;
+  id("play").toggleAttribute("data-guided", guided);
+  journal();
   for (const key of Object.keys(supplies)) set(key, `${village.stock[key]}/${capacity}`);
   set("morale", `${village.morale}%`);
-  set("meal", `${duration(village.nextMeal, now)}s`);
-  set("chapter", view.chapter === 5 ? "Chapter complete" : `Village journal / ${view.chapter + 1}`);
-  set("goal", chapterNames[view.chapter][0]);
-  set("goal-detail", chapterNames[view.chapter][1]);
+  set("meal", guided ? "Paused" : `${duration(village.nextMeal, now)}s`);
   set("banks", village.crossing ? "Both banks open" : "Meadow");
-  set("household-detail", `${village.residents.length} villagers. Each meal uses 1 food and 1 water per person.`);
+  set("household-detail", guided ? `${opening.named.length} named / ${opening.housed.length} settled` :
+    `${village.residents.length} villagers. Each meal uses 1 food and 1 water per person.`);
+  id("sites").parentElement.hidden = guided;
   for (const site of view.sites) {
     const buttons = siteButtons.get(site.id);
     if (!buttons) continue;
     for (const item of [buttons.label, buttons.list]) {
+      item.hidden = guided && site.id !== target;
       item.setAttribute("aria-pressed", String(site.id === selectedSite));
       item.dataset.locked = String(!!site.lock);
       item.dataset.work = !site.work ? "idle" : site.work.end <= now ? "ready" : "working";
@@ -94,11 +143,15 @@ function update() {
     const work = village.work.find(item => item.resident === person.id);
     const grown = person.grownAt <= now;
     control.firstElementChild.textContent = person.name;
+    control.disabled = guided;
     control.lastElementChild.textContent = !grown ? `Child / ${duration(person.grownAt, now)}s` :
-      work ? `${person.skill} / ${work.end <= now ? "Ready" : "Busy"}` : person.skill;
+      work ? `${person.skill} / ${work.end <= now ? "Ready" : "Busy"}` :
+      !guided ? person.skill : opening.housed.includes(person.id) ? "At home" :
+      opening.named.includes(person.id) ? "Needs shelter" : "Awaiting name";
     control.setAttribute("aria-pressed", String(person.id === selectedResident));
   }
 
+  if (id("work-panel").hidden) return;
   const site = view.sites.find(item => item.id === selectedSite);
   set("site-title", site.title);
   set("site-description", site.description);
@@ -128,7 +181,8 @@ function update() {
     return;
   }
 
-  const adults = village.residents.filter(person => person.grownAt <= now);
+  const settling = opening?.stage === "Shelter";
+  const adults = village.residents.filter(person => person.grownAt <= now && (!settling || !opening.housed.includes(person.id)));
   const busy = new Set(village.work.map(work => work.resident));
   const options = adults.map(person => [person.id, `${person.name} / ${person.skill}`, busy.has(person.id)]);
   const signature = JSON.stringify(options);
@@ -145,6 +199,12 @@ function update() {
     selectedResident = adults.find(person => !busy.has(person.id))?.id ?? "";
   }
   worker.value = selectedResident;
+  if (settling) {
+    set("work-detail", "Choose a founder to take a bed.");
+    set("work-action", site.action);
+    action.disabled = !selectedResident;
+    return;
+  }
   const cost = formatStock(site.cost), reward = formatStock(site.reward);
   const hasStock = Object.keys(supplies).every(key => village.stock[key] >= site.cost[key]);
   const skilled = adults.find(person => person.id === selectedResident)?.skill === site.skill;
@@ -157,17 +217,34 @@ function update() {
   set("work-action", site.action);
 }
 
-function perform(verb, value = "", resident = selectedResident) {
-  const result = JSON.parse(api.Perform(verb, selectedSite, resident, value, Date.now()));
+async function perform(verb, value = "", resident = selectedResident) {
+  if (pending) return false;
+  pending = true;
+  id("play").setAttribute("aria-busy", "true");
+  let result;
+  try {
+    result = await session.perform(verb, selectedSite, resident, value, view.village.revision);
+  } catch (error) {
+    id("notice").dataset.error = "true";
+    set("notice", `Turn not confirmed: ${error.message} Reload to check your progress.`);
+    set("save-status", "Save not confirmed");
+    return false;
+  } finally {
+    pending = false;
+    id("play").removeAttribute("aria-busy");
+  }
   id("notice").dataset.error = String(!result.changed);
   set("notice", result.message);
-  if (result.changed) checkpoint.save();
   update();
+  if (result.changed) {
+    const stage = view.village.opening?.stage;
+    playCue?.(stage === "ShelterComplete" ? "shelter" : stage === "WaterComplete" ? "water" : verb);
+  }
   return result.changed;
 }
 
 function draw(time) {
-  world.draw(view, selectedSite, time);
+  world.draw(view, selectedSite, time, Math.max(view.now, session.now()));
   for (const site of view.sites) {
     const [x, y] = world.marker(site);
     const label = siteButtons.get(site.id).label;
@@ -243,24 +320,49 @@ async function start() {
   const exports = await runtime.getAssemblyExports(runtime.getConfig().mainAssemblyName);
   api = exports.VillageLife.Browser.Browser;
   await runtime.runMain();
-  checkpoint = await openCheckpoints(api, message => set("save-status", message));
+  session = await openSession(api, message => set("save-status", message));
   update();
+  if (view.village.opening) {
+    id("play").classList.add("managed");
+    playCue = createAudio(id("sound"), message => set("notice", message));
+    const { opening, work } = view.village;
+    if (work.length) selectedSite = work[0].site;
+    else if (opening.stage === "Shelter" && opening.housed.length) selectedSite = "home";
+    else if (opening.stage !== "FreePlay") selectedSite = "family";
+  }
   setupSites();
   mapControls();
   id("hub").hidden = new URL(".", import.meta.url).pathname === "/";
   id("boot").hidden = true;
   id("play").hidden = false;
+  id("founders").addEventListener("submit", async event => {
+    event.preventDefault();
+    const input = id("founder-name");
+    if (await perform("name", input.value, input.dataset.founder)) {
+      if (id("founders").hidden) id("guide-action").focus();
+      else input.select();
+    }
+  });
+  id("guide-action").addEventListener("click", async event => {
+    const target = event.currentTarget.dataset.site;
+    if (target) {
+      chooseSite(target);
+      id("worker").focus();
+    } else {
+      await perform("continue");
+    }
+  });
   id("work-action").addEventListener("click", () => {
     const site = view.sites.find(item => item.id === selectedSite);
-    perform(site.work ? "collect" : "start");
+    void perform(site.work ? "collect" : view.village.opening?.stage === "Shelter" ? "house" : "start");
   });
-  id("cancel-work").addEventListener("click", () => {
-    if (perform("cancel")) id("work-action").focus();
+  id("cancel-work").addEventListener("click", async () => {
+    if (await perform("cancel")) id("work-action").focus();
   });
   id("worker").addEventListener("change", event => { selectedResident = event.target.value; update(); });
-  id("rename").addEventListener("submit", event => {
+  id("rename").addEventListener("submit", async event => {
     event.preventDefault();
-    if (perform("rename", id("resident-name").value, renaming)) id("rename").hidden = true;
+    if (await perform("rename", id("resident-name").value, renaming)) id("rename").hidden = true;
   });
   id("close-rename").addEventListener("click", () => { id("rename").hidden = true; });
   id("world").addEventListener("webglcontextlost", () => fail(new Error("The WebGL2 context was lost. Reload to continue.")));

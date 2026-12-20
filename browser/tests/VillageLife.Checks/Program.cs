@@ -95,6 +95,66 @@ now = finish;
 Require(!Cancel("home").Changed && Collect("home").Changed, "At the deadline only collection is allowed");
 Console.WriteLine("PASS: Willowbank rules, full chapter, deadline, cancellation, stock overflow, offline care, and save validation");
 
+CheckOpening();
+
+static void CheckOpening()
+{
+    long time = 1_000_000;
+    var game = Village.NewOpening(time);
+    VillageSave State() => game.View(time).Village;
+    OpeningStage Stage() => State().Opening!.Stage;
+    bool Act(string verb, string site = "", string id = "", string value = "") =>
+        game.Act(verb, site, id, value, time).Changed;
+    void Reload() => game = Village.Open(game.Save());
+
+    var fresh = game.Save();
+    time += 86_400_000;
+    Require(Stage() == OpeningStage.Founders && State().Revision == 0 && State().Stock.Water == 0,
+        "An unattended village starts at naming with no water");
+    Require(!Act("continue") && !Act("house", "home", "iona") && !Act("start", "spring", "iona") &&
+        !Act("name", "", "iona", "  ") && game.Save() == fresh, "Cannot skip naming or submit an empty name");
+    Require(Act("name", "", "iona", "  Lea  ") && !Act("name", "", "iona", "Again"), "Confirm each founder once");
+    Reload();
+    Require(State().Residents[0].Name == "Lea" && Act("name", "", "bram", "Bram") && Stage() == OpeningStage.Shelter,
+        "A confirmed custom name persists; the other founder may keep their default");
+    Require(!Act("house", "spring", "bram") && !Act("house", "home", "unknown") && Act("house", "home", "bram"),
+        "The player must choose a founder and the right shelter");
+    Reload();
+    Require(!State().Home && !Act("house", "home", "bram") && !Act("start", "spring", "iona"),
+        "One occupied bed is not a completed shelter");
+    Require(Act("house", "home", "iona") && Stage() == OpeningStage.ShelterComplete && State().Home, "Both founders settled");
+    Reload();
+    Require(!Act("start", "spring", "iona") && Act("continue") && !Act("continue") && !Act("start", "pine", "iona"),
+        "Shelter needs acknowledgement before gathering and cannot advance again");
+    Require(Act("start", "spring", "iona") && Act("cancel", "spring") && !Act("collect", "spring") &&
+        Stage() == OpeningStage.GatherWater, "Cancellation leaves the water task unearned");
+    Require(Act("start", "spring", "bram"), "Assign water gathering");
+    var job = State().Work.Single();
+    Reload();
+    time = job.End - 1;
+    Require(!Act("collect", "spring") && State().Stock.Water == 0, "A reloaded task still has its deadline");
+    time++;
+    Require(Stage() == OpeningStage.GatherWater && State().Stock.Water == 0 && !Act("cancel", "spring"),
+        "The deadline enables collection without granting a reward");
+    Require(Act("collect", "spring") && !Act("collect", "spring"), "Collection is exactly once");
+    Reload();
+    Require(Stage() == OpeningStage.WaterComplete && State().Stock.Water == 5 && State().Work.Length == 0,
+        "Water completion and supplies survive a reload");
+    Require(Act("continue") && Stage() == OpeningStage.FreePlay && Act("start", "pine", "iona"),
+        "Finishing the introduction enables ordinary village play");
+    Reload();
+
+    var forged = JsonNode.Parse(fresh)!.AsObject();
+    forged["opening"]!["stage"] = "WaterComplete";
+    try
+    {
+        Village.Open(forged.ToJsonString());
+        throw new InvalidOperationException("An unearned opening checkpoint was accepted");
+    }
+    catch (InvalidDataException) { }
+    Console.WriteLine("PASS: guided founders, housing, water assignment, deadline, collection and resume");
+}
+
 static void Require(bool condition, string description)
 {
     if (!condition)

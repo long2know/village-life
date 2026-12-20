@@ -15,7 +15,7 @@ USER 10001:10001
 ENTRYPOINT ["python", "-m", "original_browser"]
 CMD ["serve", "--assets", "/assets", "--state", "/state", "--api-only"]
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS client-build
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS client-build
 WORKDIR /source
 COPY global.json Directory.Build.props ./
 RUN dotnet workload install wasm-tools --skip-manifest-update
