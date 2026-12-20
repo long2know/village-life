@@ -89,7 +89,7 @@ python3 -m original_browser import-save /private/path/to/save-backup.sqlite3 "$V
 python3 -m original_browser serve --assets "$VILLAGELIFE_ORIGINAL_ASSETS" --state "$VILLAGELIFE_ORIGINAL_STATE"
 ```
 
-For a local build, use the .NET 10 SDK with the `wasm-tools` workload
+For a local build, use the .NET 11 SDK with the `wasm-tools` workload
 (`dotnet workload install wasm-tools` if missing). Publishing regenerates
 `src/original_browser/wwwroot/dotnet/`; keep only build output there.
 The Docker web image builds the managed client itself, so hosting with

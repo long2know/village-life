@@ -1,18 +1,68 @@
 # Village Life browser projects
 
-Run the commands below from the fork's `browser/` directory. The
-three modes have separate saves. Use the first one to play an Android APK.
+Run the commands below from the fork's `browser/` directory. Each mode has
+separate saves.
+
+**For an emulator-free game**, use the [managed opening](#managed-opening).
+It runs an original Willowbank simulation, not the Android game or a conversion
+of its native engine. A single ASP.NET Core image serves the client and SQLite API.
 
 **To run the community test APK itself**, use [Android in the browser](#android-in-the-browser-experimental)
 on port `8782`. The unmodified APK runs inside Android in the browser tab,
 including its own local server. No BlueStacks or video streaming is involved.
 
 **For the original game data and revival saves**, use [original-assets browser mode](docs/original-browser.md)
-on port `8781`. The .NET 10 WebAssembly client decodes sprites and handles
+on port `8781`. The .NET 11 WebAssembly client decodes sprites and handles
 map input and timing. WebGL2 draws the scene from your locally supplied expansion.
 The Revival Server in this checkout runs the game rules. To play, import a save that
 already has a village. New profiles stay at the opening checkpoint: this
 separate .NET client does not run the Android engine or its tutorial.
+
+## Managed opening
+
+The same C# rules run in ASP.NET Core and in .NET 11 WebAssembly. The server
+validates commands and work deadlines, then commits one revision at a time.
+The browser projects the current state, renders the map with WebGL2 and uses
+pointer and keyboard events. Enable **Sound** for synthesized Web Audio cues.
+There is no APK, Android, translation layer, Python service or phone snapshot.
+
+```sh
+export DOCKER_DATA=/data/docker
+mkdir -p "$DOCKER_DATA/games/village-life/managed"
+docker compose -f compose.managed.yaml up --build -d --wait
+```
+
+Open **http://127.0.0.1:8917/village-life/**. This is an alternative to the
+Android service on the same port, not an upgrade to it. To try both at once,
+set `VILLAGELIFE_MANAGED_PORT=8918` before starting Compose. Use the same
+prefix-preserving reverse proxy as below, or set `BASE_URL=/` to serve at
+the root. The image build target is `managed` in `docker/play/Dockerfile`.
+It uses `village-life-managed:local`, not the Android `:latest` image.
+
+Confirm each founder's name, select the Wayside cabin, and move each one in.
+After **Shelter complete**, continue to **Gather Water**. Assign someone to
+the spring, wait for the job to finish, then collect the jugs. Waiting alone
+does not advance the journal. The bridge, garden and household tasks follow.
+
+The server stores `village-life.sqlite3` in the mounted directory. Make it
+writable by the Compose user (UID/GID `1000:1000` by default). The browser
+keeps only a random player key for this origin and mount path. Clearing site
+data loses access to that slot. Keep the service private or protect the whole
+path at your HTTPS proxy; this is not an account or cross-device login system.
+Do not mount a saved phone or an Android `worlds.sqlite3` as this database.
+
+To run without Docker, use the .NET 11 SDK:
+
+```sh
+dotnet publish src/VillageLife.Browser -c Release -o artifacts/wasm
+VILLAGELIFE_BUNDLE="$PWD/artifacts/wasm/wwwroot" VILLAGELIFE_MANAGED=true BASE_URL=/village-life \
+  dotnet run --project src/VillageLife.SaveHost -c Release -- --urls http://127.0.0.1:8917
+```
+
+`dotnet run --project tests/VillageLife.Checks -c Release` exercises the
+simulation and checkpoint rules. Against a **disposable** instance, run
+`node tests/managed-browser.mjs http://127.0.0.1:8917/village-life/` with
+Node 22+ and Chrome. It creates test player slots and plays the opening.
 
 ## Android in the browser (experimental)
 
@@ -239,13 +289,14 @@ host preserves the page's `licenses.md`. No game is included in this image.
 ## Willowbank: standalone adaptation
 
 **Willowbank is a playable, clean-room browser adaptation** built with the same
-stack as NFL Blitz and Poly Vector Racer: C# simulation in .NET 10 WebAssembly,
+stack as NFL Blitz and Poly Vector Racer: C# simulation in .NET 11 WebAssembly,
 direct WebGL2 rendering, and an ASP.NET Core service. Its world, art, names, and
 game balance are newly authored; it does not need the APK, OBB, or original
 tables. It is not a full recreation of the Android game and does not import
 its saves.
 
-Willowbank does not share saves with either of the other modes.
+This classic two-service mode uses its original local-first checkpoints.
+It does not share saves with the managed opening or either of the other modes.
 
 ### Play Willowbank
 
@@ -282,11 +333,11 @@ strips the path prefix; the **Games hub** link then returns to `/`.
 
 ### Run without Docker
 
-With the .NET 10 SDK and `wasm-tools` workload installed:
+With the .NET 11 SDK installed:
 
 ```sh
-dotnet publish src/VillageLife.Browser -c Release
-VILLAGELIFE_BUNDLE="$PWD/src/VillageLife.Browser/bin/Release/net10.0/browser-wasm/AppBundle" \
+dotnet publish src/VillageLife.Browser -c Release -o artifacts/wasm
+VILLAGELIFE_BUNDLE="$PWD/artifacts/wasm/wwwroot" \
   dotnet run --project src/VillageLife.SaveHost -c Release -- --urls http://127.0.0.1:8780
 ```
 
@@ -301,8 +352,8 @@ chapter and save boundaries. To witness the published build in headless Chrome:
 ```sh
 dotnet build src/VillageLife.SaveHost -c Release
 node tests/willowbank-browser.mjs \
-  src/VillageLife.Browser/bin/Release/net10.0/browser-wasm/AppBundle \
-  src/VillageLife.SaveHost/bin/Release/net10.0/VillageLife.SaveHost.dll
+  artifacts/wasm/wwwroot \
+  src/VillageLife.SaveHost/bin/Release/net11.0/VillageLife.SaveHost.dll
 ```
 
 Add `--nginx` on Linux with NGINX installed to exercise the container's site

@@ -18,6 +18,7 @@
       </svg>
       <div><p class="eyebrow">Village Life</p><h1>Willowbank</h1></div>
     </div>
+    <button id="sound" type="button" aria-pressed="false" hidden>Sound off</button>
     <p id="save-status" class="save-status" role="status">Opening your village&hellip;</p>
   </header>
   <main>
@@ -49,12 +50,18 @@
           </div>
         </section>
         <aside class="guide" aria-label="Village tasks">
-          <section class="goal">
+          <section class="goal" aria-live="polite">
             <p id="chapter" class="eyebrow"></p>
             <h2 id="goal"></h2>
             <p id="goal-detail"></p>
+            <form id="founders" hidden>
+              <label id="founder-label" for="founder-name"></label>
+              <input id="founder-name" required maxlength="18" autocomplete="off">
+              <button type="submit">Confirm name</button>
+            </form>
+            <button type="button" id="guide-action" hidden></button>
           </section>
-          <section class="work-panel" aria-labelledby="site-title">
+          <section class="work-panel" id="work-panel" aria-labelledby="site-title">
             <p class="eyebrow">Work site</p>
             <h2 id="site-title"></h2>
             <p id="site-description"></p>
@@ -66,8 +73,8 @@
             </div>
             <button id="work-action" class="primary" type="button"></button>
             <button id="cancel-work" class="secondary" type="button" hidden>Cancel work</button>
-            <p id="notice" class="notice" role="status"></p>
           </section>
+          <p id="notice" class="notice" role="status"></p>
         </aside>
       </div>
       <section class="household" aria-labelledby="household-title">

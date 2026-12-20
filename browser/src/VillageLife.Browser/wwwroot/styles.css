@@ -36,6 +36,9 @@ h2 { font-size: 1.5rem; }
 .hub, .save-status { font-size: .78rem; color: #e8e9d1; }
 .hub { white-space: nowrap; }
 .save-status { text-align: right; }
+#sound { color: var(--pine); background: var(--sun); white-space: nowrap; font-size: .78rem; }
+#sound[aria-pressed="false"] { color: var(--card); border-color: #83998e; background: transparent; }
+#play[aria-busy="true"] .guide { cursor: progress; }
 main { max-width: 86rem; padding: 1rem; margin: auto; }
 .boot { margin: 4rem auto; text-align: center; font-size: 1.1rem; }
 .resources {
@@ -69,6 +72,7 @@ main { max-width: 86rem; padding: 1rem; margin: auto; }
 .map-site[aria-pressed=true] { background: var(--sun); border-color: #594422; }
 .map-site[data-work=ready] { background: #e3ecaa; border-color: #405734; }
 .map-site[data-locked=true] { background: #dddccd; }
+[data-guided] .map-site { min-height: 2.4rem; border: 2px solid var(--pine); font-weight: 750; }
 .map-title {
   position: absolute; left: .7rem; top: .7rem; pointer-events: none; color: #fff7dd;
   background: #183b37eb; padding: .35rem .55rem; border-radius: 7px; font: .98rem Georgia, serif;
@@ -90,6 +94,11 @@ button:hover:not(:disabled) { border-color: var(--forest); }
 button:disabled { cursor: default; opacity: .6; }
 :where(a, button, select, input, [tabindex]):focus-visible { outline: 3px solid #b67e25; outline-offset: 2px; }
 .goal { padding: 1.12rem; background: var(--forest); color: #fcf7e8; }
+#founders { display: grid; gap: .55rem; margin-top: 1.1rem; }
+#founders label { font-size: .8rem; color: var(--sun); }
+#founders input { min-width: 0; color: var(--ink); }
+.goal button { background: var(--sun); color: var(--pine); border-color: transparent; min-height: 2.6rem; }
+#guide-action { width: 100%; margin-top: 1rem; }
 .goal .eyebrow { color: var(--sun); }
 .goal h2, .work-panel h2, .household h2 { margin: .26rem 0 .5rem; }
 .goal p:not(.eyebrow), .work-panel p:not(.eyebrow), .household p:not(.eyebrow) { font-size: .86rem; }
@@ -107,21 +116,38 @@ select, input {
 .primary:hover:not(:disabled) { background: #234738; }
 .secondary { width: 100%; margin-top: .4rem; }
 progress { width: 100%; height: .75rem; accent-color: var(--leaf); }
-.notice { margin-top: .65rem; min-height: 2.4rem; color: #355643; }
+.notice { padding: .65rem 1.12rem; min-height: 2.4rem; color: #355643; font-size: .86rem; }
 .notice[data-error=true] { color: #8a442d; }
 .household { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 1rem; padding: 1rem; margin-top: .85rem; }
 .resident-list { display: flex; flex-wrap: wrap; gap: .45rem; }
 .resident { display: grid; text-align: left; min-width: 7rem; }
+.resident:disabled { opacity: 1; cursor: default; }
+.resident b, .notice { overflow-wrap: anywhere; }
 .resident small { color: var(--muted); font-size: .75rem; font-weight: 500; }
 #rename { width: 100%; display: flex; align-items: center; flex-wrap: wrap; gap: .45rem; }
 #rename input { max-width: 13rem; }
+@media (min-width: 841px) {
+  .managed {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(17.5rem, 22rem);
+    grid-template-rows: auto auto 1fr;
+    gap: .85rem;
+  }
+  .managed .game-grid { display: contents; }
+  .managed .resources { grid-column: 1 / -1; margin-bottom: 0; }
+  .managed .map-panel { grid-row: 2 / 4; }
+  .managed .household { align-self: start; margin-top: 0; }
+  .managed .resident-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+  .managed .resident { min-width: 0; }
+}
 @media (max-width: 840px) {
   .game-grid { grid-template-columns: minmax(0, 1fr); }
   .map-view { height: clamp(330px, 68vw, 500px); }
+  [data-guided] .map-view { height: clamp(220px, 34svh, 360px); min-height: 0; }
 }
 @media (max-width: 540px) {
   main { padding: .6rem; }
-  .masthead { gap: .5rem; min-height: 4.6rem; }
+  .masthead { gap: .5rem; min-height: 4.6rem; flex-wrap: wrap; }
   .brand { gap: .4rem; }
   .brand svg { width: 32px; }
   .save-status { max-width: 8.5rem; }
@@ -129,5 +155,6 @@ progress { width: 100%; height: .75rem; accent-color: var(--leaf); }
   .resources div { padding: .3rem .45rem; }
   .resources .meal { grid-column: span 2; }
   .map-site { font-size: .61rem; padding: .27rem .33rem; }
+  [data-guided] .map-site { font-size: .78rem; padding: .45rem .6rem; }
   #sites button { min-height: 2rem; }
 }

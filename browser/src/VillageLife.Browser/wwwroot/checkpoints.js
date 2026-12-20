@@ -1,6 +1,7 @@
 const storageKey = "willowbank.checkpoint.v1";
 const endpoint = new URL("./api/save", import.meta.url);
 const validKey = /^[0-9a-f]{64}$/;
+const gameKey = `willowbank.player:${new URL(".", import.meta.url).pathname}`;
 
 function newKey() {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
@@ -18,7 +19,79 @@ function request(key, method, body, serverRevision = null) {
     signal: AbortSignal.timeout(2500) });
 }
 
-export async function openCheckpoints(api, status) {
+export async function openSession(api, status) {
+  let health;
+  try {
+    health = await fetch(new URL("./api/health", import.meta.url), {
+      cache: "no-store", signal: AbortSignal.timeout(5000),
+    });
+  } catch (error) {
+    if (!(error instanceof TypeError || error.name === "TimeoutError")) throw error;
+  }
+  if (health?.ok) {
+    const { service } = await health.json();
+    if (service === "village-life-managed") return openManaged(api, status);
+    if (service !== "willowbank-saves") throw new Error("Unknown game service.");
+  } else {
+    // Only an existing classic checkpoint may open without a server. Never replace a managed save.
+    const unavailable = health ? `Game service unavailable (HTTP ${health.status}).` : "Game service unreachable.";
+    if (localStorage.getItem(gameKey) || !localStorage.getItem(storageKey)) throw new Error(unavailable);
+    status(unavailable);
+  }
+  const checkpoint = await openCheckpoints(api, status);
+  return {
+    now: Date.now,
+    perform(verb, site, resident, value) {
+      const turn = JSON.parse(api.Perform(verb, site, resident, value, Date.now()));
+      if (turn.changed) checkpoint.save();
+      return turn;
+    },
+  };
+}
+
+function playerKey() {
+  let key = localStorage.getItem(gameKey);
+  if (key === null) {
+    key = newKey();
+    localStorage.setItem(gameKey, key);
+  }
+  if (!validKey.test(key)) throw new Error("Invalid player slot. Your village has not been overwritten.");
+  return key;
+}
+
+async function openManaged(api, status) {
+  // First visits from concurrent tabs should create a single server slot.
+  const key = navigator.locks ? await navigator.locks.request(gameKey, playerKey) : playerKey();
+  let serverNow, receivedAt;
+  async function send(action, command) {
+    const headers = { Authorization: `Bearer ${key}` };
+    if (command) headers["Content-Type"] = "application/json";
+    const response = await fetch(new URL(`./api/game/${action}`, import.meta.url), {
+      method: "POST", headers, body: JSON.stringify(command), credentials: "omit",
+      redirect: "error", cache: "no-store", signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok && !(command && (response.status === 409 || response.status === 422)))
+      throw new Error(`Game service returned HTTP ${response.status}.`);
+    const { save, now, message } = await response.json();
+    if (typeof save !== "string" || !Number.isSafeInteger(now))
+      throw new Error("Invalid checkpoint response from the game service.");
+    api.Restore(save);
+    serverNow = now;
+    receivedAt = performance.now();
+    status("Saved on server");
+    return { changed: response.ok, message };
+  }
+  await send("open");
+  return {
+    now: () => serverNow + (performance.now() - receivedAt),
+    perform(verb, site, resident, value, revision) {
+      status("Saving turn...");
+      return send("turn", { verb, site, resident, value, revision });
+    },
+  };
+}
+
+async function openCheckpoints(api, status) {
   let record = null;
   try {
     const stored = localStorage.getItem(storageKey);

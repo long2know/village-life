@@ -1,0 +1,21 @@
+name: village-life-managed
+services:
+  village-life-managed:
+    image: "${VILLAGELIFE_MANAGED_IMAGE:-village-life-managed:local}"
+    build:
+      context: .
+      dockerfile: docker/play/Dockerfile
+      target: managed
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      BASE_URL: "${BASE_URL:-/village-life}"
+      ASPNETCORE_ENVIRONMENT: Production
+    ports:
+      - "${VILLAGELIFE_MANAGED_PORT:-8917}:8080"
+    volumes:
+      - "${DOCKER_DATA:?Set DOCKER_DATA}/games/village-life/managed:/app/data"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
