@@ -121,6 +121,12 @@ def candidate(person):
                 ('id', 'name', 'equipment', 'startAge', 'bornAt', 'gender', 'skills')}
     villager.update(villagerTypeId=person['templateId'], Rarity=person['rarity'],
                     rarity=person['rarity'], pregnant=0)
+    # The native community-date list resolves the portrait from the authored
+    # genetics/equipment pair; send it even though the parser reads the other
+    # fields. Missing genetics makes the client fall back to a default sprite.
+    genetics = person.get('genetics')
+    if genetics is not None:
+        villager['genetics'] = copy.deepcopy(genetics)
     return {'user': user, 'villager': villager, 'skills': copy.deepcopy(person['skills'])}
 
 

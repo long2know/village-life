@@ -536,6 +536,11 @@ class OriginalClientHttpTests(unittest.TestCase):
             locals_by_suffix = {w['VillagerStringID'].rsplit('_',1)[1]:w['VillagerStringID'] for w in wishes}
             entries = rpc('ClientVillager/GetCommunityVillagers',{'Gender':1})['result']
             roster = [json.loads(entry['data']) for entry in entries]
+            # The native client resolves the portrait from the genetics/equipment
+            # pair, so the wire villager data must carry the authored genetics.
+            for npc in roster:
+                self.assertIn('genetics', npc['villager'])
+                self.assertIn('equipment', npc['villager'])
             for local,npc in zip(locals_by_suffix.values(),roster,strict=True):
                 rpc('ClientVillagerService/OptIntoCommunity',{'villagerId':local})
                 invite = {'ForUserIds':[int(npc['user']['id'])],
