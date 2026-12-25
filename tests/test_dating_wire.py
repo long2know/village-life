@@ -7,7 +7,7 @@ villager data that is embedded in the `data` JSON.
 from pathlib import Path
 import unittest
 
-from villagelife.protocol.original_client.relationships import candidate
+from villagelife.protocol.original_client.relationships import candidate, OriginalDatingRules
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -40,6 +40,20 @@ class DatingCandidateWireTests(unittest.TestCase):
     def test_candidate_without_genetics_omits_it(self):
         data = candidate(person(genetics=None))
         self.assertNotIn('genetics', data['villager'])
+
+
+class AuthoredDatingSettingTests(unittest.TestCase):
+    """The authored global table is authoritative for the date list size."""
+
+    class _World:
+        def global_value(self, key):
+            values = {'communityDatesAvailable': '4', 'communityDatesExpiry': '259200'}
+            return values[key]
+
+    def test_setting_uses_authored_global(self):
+        rules = OriginalDatingRules(self._World(), None)
+        self.assertEqual(rules.setting('communityDatesAvailable'), 4)
+        self.assertEqual(rules.setting('communityDatesExpiry'), 259200)
 
 
 if __name__ == '__main__':

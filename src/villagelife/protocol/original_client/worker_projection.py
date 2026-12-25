@@ -6,7 +6,6 @@ collision_component.villagerPathingPosition when collisionComponent is nonzero;
 otherwise it uses the bound source tile plus work_area.villagerPosition.
 """
 from collections import Counter
-from math import isfinite
 from villagelife.persistence.history import active_work
 from .work_position import gathering_anchor
 
@@ -15,40 +14,11 @@ def area(row):
     return row.get('position', {}).get('areaId')
 
 
-def pair(raw):
-    parts = str(raw).split(',')
-    if len(parts) < 2:
-        return None
-    try:
-        x,y = map(float,parts[:2])
-    except (ValueError,TypeError):
-        return None
-    if not isfinite(x) or not isfinite(y):
-        return None
-    return x,y
-
-
 def worker_position(defs, source, task):
-    work = gathering_anchor(defs, source, task)
-    if work is None:
-        return None
-    try:
-        definition = defs.item('work_area',task['workAreaType'])
-        component = int(definition.get('collisionComponent',0))
-        if component:
-            base = work
-            offset = pair(defs.item('collision_component',component)['villagerPathingPosition'])
-        else:
-            base = source['position']
-            offset = pair(definition.get('villagerPosition',''))
-        if offset is None:
-            return None
-        x,y = base['x']+offset[0],base['y']+offset[1]
-        if not isfinite(x) or not isfinite(y):
-            return None
-        return {'x':x,'y':y}
-    except (KeyError,ValueError,TypeError,AttributeError,StopIteration):
-        return None
+    # Native Script_2656_VillagerGetWorkPosition already folds the source
+    # tile, work_area.sourcePosition and the collision_component pathing
+    # offsets into one quantized position.
+    return gathering_anchor(defs, source, task)
 
 
 def project_local_gatherers(state, defs, at, region, entities):

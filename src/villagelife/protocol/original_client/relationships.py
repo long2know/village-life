@@ -136,8 +136,9 @@ class OriginalDatingRules:
         self.wants = wants
 
     def setting(self, key):
-        if key == 'communityDatesAvailable':
-            return 10
+        # The authored global table is authoritative (communityDatesAvailable=4),
+        # not a hard-coded list size; sending more rows than authored forces
+        # the native client's scroll path and sprite rebind thrash.
         return int(self.world.global_value(key))
 
     def dateable(self, person, at):
