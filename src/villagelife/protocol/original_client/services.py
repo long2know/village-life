@@ -1139,7 +1139,7 @@ class OriginalClientGame:
             return self.villagers.history(world,data,int(time.time()),ident.player_id)
         if service=='ClientVillagerService/GetVillagerSkills':
             return self.villagers.skills(world,data)
-        if service=='ClientQuestService/GetQuests':return {'userQuests':list(world.get('quests',[]))}
+        if service=='ClientQuestService/GetQuests':return {'userQuests':self.quests.wire_quests(world)}
         if service=='ClientUserBundleService/GetUserBundles':return {'userBundles':list(world.get('bundles',[]))}
         if service=='ClientUserService/GetUserPayments':return {'userPayments':list(world.get('payments',[]))}
         if service in MARRIAGE_READS:

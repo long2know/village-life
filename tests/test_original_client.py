@@ -148,6 +148,55 @@ class OriginalTravelTests(unittest.TestCase):
         self.assertEqual(rules.add(state, {'questTypeId': 12, 'objectId': '74'}, 101)['userQuest']['objectId'], '74')
         self.assertEqual(state['quests'], [next_story])
 
+    def test_get_quests_uses_native_parser_keys_for_active_and_completed_quests(self):
+        from villagelife.protocol.original_client.quests import OriginalQuestRules
+
+        active = {'id': 'local-quest-active', 'questTypeId': 12, 'objectId': '75',
+                  'amount': 1, 'createdAt': 100, 'villagerId': ''}
+        done = {'id': 'local-quest-done', 'questTypeId': 12, 'objectId': '74',
+                'amount': 1, 'createdAt': 90, 'villagerId': ''}
+        state = {'quests': [active], 'completedQuests': {
+            'local-quest-done': {'quest': done, 'completedAt': 110, 'response': {}},
+            'no-quest': {'completedAt': 120},
+            **{f'extra-{i}': {'quest': {**done, 'id': f'extra-{i}'}} for i in range(400)}}}
+        records = OriginalQuestRules.wire_quests(state)
+        self.assertEqual(records[0], {
+            'id': 'local-quest-active', 'isActive': 'true', 'status': 0,
+            'amount': 1, 'questTypeID': 12, 'objectid': '75', 'villagerid': 'null'})
+        self.assertEqual(len(records), 1 + 300)
+        self.assertTrue(all(r['status'] == 1 and r['isActive'] == 'false'
+                            for r in records[1:]))
+        self.assertEqual(records[-1]['id'], 'extra-399')
+        self.assertNotIn('questTypeId', records[0])
+        self.assertNotIn('objectId', records[0])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tables = root/'tables.sqlite'
+            fake_tables(tables)
+            repo = SqliteSaveRepository(root/'synthetic.sqlite')
+            game = OriginalClientGame(repo, OriginalDefinitions(tables))
+            identity, profile, _ = game.sessions.login('quest-wire-device')
+            def seed(payload):
+                payload['originalSave'] = {'normal': {
+                    'areaId': 1, 'revision': 1, 'world': {'entities': []},
+                    'user': {'userLevelID': 21, 'maxAreaId': 2}, 'inventory': {},
+                    'quests': [active],
+                    'completedQuests': {'local-quest-done': {
+                        'quest': done, 'completedAt': 110, 'response': {}}}}}
+                return {}
+            repo.mutate(identity.village_id, operation_key='seed', request={}, change=seed)
+            request = {'deviceId': 'quest-wire-device', 'pId': profile['pId'],
+                       'sessionId': profile['sessionId'], 'data': {'calls': [{
+                           'id': 'quests', 'service': 'ClientQuestService/GetQuests',
+                           'data': {}}]}}
+            call = game.process(request)['data']['calls'][0]
+            self.assertEqual(call['code'], 200)
+            quests = call['data']['userQuests']
+            self.assertEqual([(q['objectid'], q['status'], q['isActive']) for q in quests],
+                             [('75', 0, 'true'), ('74', 1, 'false')])
+            self.assertTrue(all({'id', 'isActive', 'status', 'amount', 'questTypeID',
+                                 'objectid', 'villagerid'} <= set(q) for q in quests))
+
     def test_story_transfer_can_precede_unlock_and_replays_without_moving_twice(self):
         from copy import deepcopy
         from villagelife.protocol.original_client.areas import AreaRules

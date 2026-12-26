@@ -21,6 +21,35 @@ class OriginalQuestRules:
     ONE_TIME_TRAVEL_STORIES = TRAVEL_OBJECTIVES.keys() | {'25', '74', '75', '78'}
 
     @staticmethod
+    def wire_quest(quest: dict, active: bool) -> dict:
+        """Native GetQuests record keys read by Script_2048_QuestModelParser."""
+        return {'id': str(quest.get('id', '')),
+                'isActive': 'true' if active else 'false',
+                'status': 0 if active else 1,
+                'amount': quest.get('amount', 1),
+                'questTypeID': quest.get('questTypeId', 0),
+                'objectid': str(quest.get('objectId', '')),
+                'villagerid': str(quest.get('villagerId') or 'null')}
+
+    @classmethod
+    def wire_quests(cls, state: dict) -> list:
+        """Active quests followed by completed history in native XML keys.
+
+        The original parser fills the active scroll list from non-completed
+        records and a separate completed list from status=1 records (capped at
+        300). Single-quest AddQuest/CompleteQuest replies stay camelCase for
+        Script_2407_QuestListener.
+        """
+        active = [cls.wire_quest(quest, True)
+                  for quest in state.get('quests', []) if isinstance(quest, dict)]
+        completed = []
+        for record in list(state.get('completedQuests', {}).values())[-300:]:
+            quest = record.get('quest') if isinstance(record, dict) else None
+            if isinstance(quest, dict):
+                completed.append(cls.wire_quest(quest, False))
+        return active + completed
+
+    @staticmethod
     def completed_travel_stories(state: dict) -> dict:
         records = state.get('completedQuests', {})
         if 'completedTravelStories' not in state:
