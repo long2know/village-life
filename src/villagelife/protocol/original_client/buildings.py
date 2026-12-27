@@ -32,9 +32,16 @@ class OriginalBuildingRules:
         except KeyError as exc:
             raise ValueError(f'Unknown {table} identifier') from exc
 
-    def _position(self, state: dict, data: dict) -> dict:
+    @staticmethod
+    def _unlocked_area(state, area):
+        return type(area) is int and area in (1, 2, 3) and area <= int(
+            state.get('user', {}).get('maxAreaId', state.get('areaId', 1)))
+
+    def _position(self, state: dict, data: dict, *, allow_unlocked_area=False) -> dict:
         area = data.get('areaId')
-        if isinstance(area, bool) or area != state['areaId']:
+        if (type(area) is not int or
+                (not self._unlocked_area(state, area) if allow_unlocked_area
+                 else area != state['areaId'])):
             raise ValueError('Unknown placement area')
         if 'x' not in data or 'y' not in data:
             raise ValueError('Both placement coordinates are required')
@@ -44,7 +51,7 @@ class OriginalBuildingRules:
             raise ValueError('Invalid placement coordinates')
         if not -10000 <= result['x'] <= 10000 or not 0 <= result['y'] <= 10000:
             raise ValueError('Placement outside local world bounds')
-        return {**result, 'areaId': state['areaId']}
+        return {**result, 'areaId': area}
 
     @staticmethod
     def _position_id(entity: dict) -> str:
@@ -66,7 +73,7 @@ class OriginalBuildingRules:
         definition = self._item('decor_item', decor_id)
         if definition['isScenery'] == '1':
             raise ValueError('Scenery cannot be placed as decor')
-        position = self._position(state, data)
+        position = self._position(state, data, allow_unlocked_area=True)
         entities = state['world']['entities']
         if definition['multiPlacement'] == '0' and any(
             entity.get('templateType') == 'decor_item' and entity.get('templateId') == decor_id
@@ -108,14 +115,18 @@ class OriginalBuildingRules:
 
     def update_position(self, state: dict, data: dict) -> dict:
         ident = data.get('positionId')
-        position = self._position(state, data)
+        area = data.get('areaId')
         matches = [entity for entity in state['world']['entities']
                    if entity.get('templateType') in self.SUPPORTED_KINDS | {'building_task', 'fishing_boat', 'HuntingSledType'}
-                   and entity.get('position', {}).get('areaId') == state['areaId']
+                   and entity.get('position', {}).get('areaId') == area
                    and self._position_id(entity) == ident]
         if len(matches) != 1:
-            raise ValueError('Unknown editable position in active area')
+            raise ValueError('Unknown editable position in requested area')
         entity = matches[0]
+        is_decor_or_well = (entity.get('templateType') == 'decor_item' or
+                            (entity.get('templateType') == 'material_source' and
+                             str(entity.get('templateId')) in {'4','38','39','40','41'}))
+        position = self._position(state, data, allow_unlocked_area=is_decor_or_well)
         if any(job.get('status') != 'harvested' and job.get('sourceId') == entity['id']
                for job in active_work(state)):
             raise ValueError('Object has unfinished work')
@@ -125,55 +136,125 @@ class OriginalBuildingRules:
 
     def delete_decor(self, state: dict, data: dict) -> dict:
         ident = data.get('userDecorItemId')
-        deleted = state.setdefault('deletedDecorItems', [])
+        if not isinstance(ident, str) or not ident:
+            raise ValueError('Decoration identifier required')
+        deleted = state.get('deletedDecorItems', [])
         if ident in deleted:
             return {}
         entities = state['world']['entities']
-        entity = next((value for value in entities if value.get('id') == ident
-                       and value.get('templateType') == 'decor_item'
-                       and value.get('localCreated')
-                       and value.get('position', {}).get('areaId') == state['areaId']), None)
-        if entity is None:
-            raise ValueError('Unknown saved decoration in active area')
-        material = self._item('decor_item', entity['templateId'])['material_type']
+        matches = [value for value in entities if value.get('id') == ident
+                   and value.get('templateType') == 'decor_item'
+                   and self._unlocked_area(state, value.get('position', {}).get('areaId'))]
+        if len(matches) != 1:
+            raise ValueError('Unknown or ambiguous saved decoration')
+        entity = matches[0]
+        definition = self._item('decor_item', entity['templateId'])
+        # Preserve authored scenery and hidden story/scene props. Older imports
+        # can lack localCreated even for ordinary player-owned decorations.
+        if (definition.get('isScenery') == '1' or
+                (not entity.get('localCreated') and
+                 (not entity.get('serverPersisted') or definition.get('hidden') == '1'))):
+            raise ValueError('Protected scene decoration')
+        if any(job.get('status') != 'harvested' and job.get('sourceId') == ident
+               for job in active_work(state)):
+            raise ValueError('Decoration is in use')
+        material = definition['material_type']
         entities.remove(entity)
         # These hidden story objects are cleared from the scene by the client.
         # Their harvested rewards also represent durable story progress.
         work = state.get('workAreas', {}).get(entity.get('sourceWorkAreaId'), {})
-        if work.get('taskTypeId') not in {888, 889} or work.get('status') != 'harvested':
+        if work.get('taskTypeId') not in {631, 632, 633, 634, 635, 888, 889} or work.get('status') != 'harvested':
             state['inventory'][material] = max(0, state['inventory'].get(material, 0) - 1)
-        deleted.append(ident)
+        state.setdefault('deletedDecorItems', deleted).append(ident)
         state['revision'] = int(state.get('revision', 0)) + 1
         return {}
 
-    def reconcile_farm_foundations(self, state: dict) -> bool:
-        """Remove completed farm markers left by older saves or by scene backfill."""
+    def delete_material_source(self, state: dict, data: dict) -> dict:
+        """Native DeleteUserMaterialSource, scoped to the five authored wells."""
+        ident = data.get('userMaterialSourceId')
+        if not isinstance(ident, str) or not ident:
+            raise ValueError('Material source identifier required')
+        deleted = state.get('deletedMaterialSources', [])
+        if ident in deleted:
+            return {}
         entities = state['world']['entities']
-        farms = [entity for entity in entities if entity.get('templateType') == 'farm_building'
-                 and (entity.get('localCreated') or entity.get('sourceWorkAreaId'))]
-        if not farms:
-            return False
-        # Build Mud Farm House uses the authored site. Placement can round
-        # the site position by one unit, as in the original client's request.
-        def same_site(foundation: dict, farm: dict) -> bool:
-            left, right = foundation.get('position', {}), farm.get('position', {})
-            return (left.get('areaId') == right.get('areaId')
-                    and all(axis in left and axis in right
-                            and abs(left[axis] - right[axis]) <= 1 for axis in ('x', 'y')))
+        matches = [e for e in entities if e.get('id') == ident
+                   and e.get('templateType') == 'material_source'
+                   and self._unlocked_area(state, e.get('position', {}).get('areaId'))]
+        if len(matches) != 1:
+            raise ValueError('Unknown or ambiguous material source')
+        entity = matches[0]
+        template = str(entity.get('templateId'))
+        well_materials = {'4':'206','38':'207','39':'208','40':'209','41':'210'}
+        definition = self._item('material_source', template)
+        if (template not in well_materials or definition.get('materialType') != '6'
+                or definition.get('IsPermanent') != '0'):
+            raise ValueError('Material source cannot be removed')
+        if any(job.get('status') != 'harvested' and job.get('sourceId') == ident
+               for job in active_work(state)):
+            raise ValueError('Well has unfinished work')
+        entities.remove(entity)
+        marker = well_materials[template]
+        inventory = state['inventory']
+        if marker in inventory:
+            inventory[marker] = max(0, inventory[marker] - 1)
+        state.setdefault('deletedMaterialSources', deleted).append(ident)
+        state['revision'] = int(state.get('revision', 0)) + 1
+        return {}
 
+
+    def completed_farm_tiers(self, state: dict) -> dict[int, set[str]]:
+        """Physical farm tiers and their authored predecessor material markers."""
+        result = {}
+        ancestors = self.inventory._building_ancestors()
+        for entity in state['world']['entities']:
+            if entity.get('templateType') != 'farm_building':
+                continue
+            try:
+                area = int(entity['position']['areaId'])
+                tier = int(entity['templateId'])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if 1 <= area <= min(3, int(state.get('user', {}).get('maxAreaId', 1))) and tier in range(5):
+                result.setdefault(area, set()).update(ancestors.get(('farm_building', tier), ()))
+        return result
+
+    def reconcile_farm_foundations(self, state: dict) -> bool:
+        """Retire redundant base farm markers across unlocked areas, and local completed tiers.
+
+        Preserve unfinished jobs, higher tier upgrades and the farm itself.
+        Tombstones stop the authored-scene backfill restoring an old marker.
+        """
+        entities = state['world']['entities']
+        tiers = self.completed_farm_tiers(state)
+        if not tiers:
+            return False
+        global_tiers = set().union(*tiers.values())
+        maximum = min(3, int(state.get('user', {}).get('maxAreaId', 1)))
         active = {job.get('sourceId') for job in active_work(state)
                   if job.get('status') != 'harvested'}
-        stale = {entity['id'] for entity in entities
-                 if entity.get('templateType') == 'building_task'
-                 and not entity.get('localCreated')
-                 and entity['id'] not in active
-                 and any(same_site(entity, farm) for farm in farms)
-                 and self._item('building_type',
-                     self._item('building_task', entity['templateId'])['buildingType']
-                 )['entityRef'] == 'farm_building'}
+        stale = set()
+        for entity in entities:
+            if entity.get('templateType') != 'building_task' or entity.get('id') in active:
+                continue
+            try:
+                task = self._item('building_task', entity['templateId'])
+                building = self._item('building_type', task['buildingType'])
+                area = int(entity['position']['areaId'])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if (building.get('entityRef') == 'farm_building'
+                    and task.get('allowMultiple') == '0'
+                    and 1 <= area <= maximum
+                    and (str(building['materialType']) in tiers.get(area, ())
+                         or (str(task.get('parentId', '-1')) == '-1'
+                             and str(building['materialType']) in global_tiers))):
+                stale.add(entity['id'])
         if not stale:
             return False
         entities[:] = [entity for entity in entities if entity['id'] not in stale]
+        deleted = state.setdefault('deletedFoundations', [])
+        deleted.extend(sorted(stale - set(deleted)))
         state['revision'] = int(state.get('revision', 0)) + 1
         return True
 
@@ -195,6 +276,10 @@ class OriginalBuildingRules:
         if upgrading:foundation={**foundation,'templateId':int(job['upgradeDefinitionId'])}
         definition=self.completion_definition(foundation)
         kind=definition['entityRef'];template_id=int(definition['entityID'])
+        # SHARED_STORAGE_ALL_REGIONS_V3
+        from . import shared_storage
+        shared = kind == 'container_type' and shared_storage.family_for(template_id) is not None
+        previous_levels = dict(shared_storage.levels(state)) if shared else None
         result={'id':'local-building-'+uuid.uuid4().hex,'templateType':kind,
                 'templateId':template_id,'position':copy.deepcopy(foundation['position']),
                 'serverPersisted':True,'localCreated':True,'sourceWorkAreaId':job['id']}
@@ -211,7 +296,8 @@ class OriginalBuildingRules:
             previous=definition if parent=='-1' else self._item(
                 'building_type',self._item('building_task',parent)['buildingType'])
             matches=[v for v in entities if v.get('templateType')==kind
-                     and v.get('templateId')==int(previous['entityID'])
+                     and (shared_storage.family_for(v.get('templateId')) == shared_storage.family_for(template_id)
+                          if shared else v.get('templateId')==int(previous['entityID']))
                      and v.get('position', {}).get('areaId')==result['position']['areaId']]
             if len(matches)>1:raise ValueError('Ambiguous storage upgrade target')
             if matches:
@@ -246,6 +332,8 @@ class OriginalBuildingRules:
         entities[:]=[v for v in entities if v.get('id')!=foundation['id']]+[result]
         if job.get('family') == '2':
             state.setdefault('completedFoundationJobs', {})[foundation['id']] = job['id']
+        if shared:
+            shared_storage.reconcile(state, previous_levels)
         if kind == 'farm_building':
             self.reconcile_farm_foundations(state)
         response={'id':result['id'],'entityId':result['templateId']}
@@ -345,6 +433,16 @@ class OriginalBuildingRules:
             raise ValueError('Breaking Boulder has already been completed')
         definition = self._item('building_task', task_id)
         position = self._position(state, data)
+        building = self._item('building_type', definition['buildingType'])
+        if building.get('entityRef') == 'farm_building':
+            tiers = self.completed_farm_tiers(state)
+            marker = str(building['materialType'])
+            if marker in tiers.get(position['areaId'], ()):
+                raise ValueError('This farm house tier is already built in this village')
+            if (str(definition.get('parentId', '-1')) == '-1'
+                    and definition.get('allowMultiple') == '0'
+                    and any(marker in values for values in tiers.values())):
+                raise ValueError('Farm house already built in another village; visit the existing farm')
         if definition.get('allowMultiple') == '0' and any(
             job.get('status') != 'harvested' and job.get('sourceSnapshot', {}).get('templateId') == task_id
             and job.get('position', {}).get('areaId') == position['areaId']
@@ -362,6 +460,9 @@ class OriginalBuildingRules:
                     raise ValueError('Foundation type already placed')
 
         building = self._item('building_type', definition['buildingType'])
+        # MOUNTAIN_GAMEPLAY_V1
+        from .mountain_gameplay import validate_building_region
+        validate_building_region(self.defs, building, position['areaId'])
         if building.get('entityRef') == 'farming_plot':
             self._require_plot_capacity(state, position['areaId'])
 
@@ -370,7 +471,23 @@ class OriginalBuildingRules:
                     and entity.get('templateId') == int(building['entityID'])
                     and entity.get('position', {}).get('areaId') == position['areaId']]
         if definition.get('allowMultiple') == '0' and existing:
-            placeholder = (building['entityRef'] in {'container_type', 'workshop'} and len(existing) == 1
+            # A worn-out Baby Creche may vanish locally before its separate
+            # delete callback reaches the server. Reconcile only an exhausted,
+            # exact regional Creche, never a usable building or a foundation.
+            if (building['entityRef'] == 'fun_building'
+                    and int(building['entityID']) in {9, 32, 70}
+                    and len(existing) == 1
+                    and type(existing[0].get('amount')) is int
+                    and existing[0]['amount'] == 0
+                    and not any(job.get('status') != 'harvested'
+                                and job.get('sourceId') == existing[0]['id']
+                                for job in active_work(state))):
+                self.delete_fun(state, {'userFunBuildingTypeId': existing[0]['id']})
+                entities = state['world']['entities']
+                existing = []
+        if definition.get('allowMultiple') == '0' and existing:
+            # SCENE_STATE_V6: a real workshop is not a missing building.
+            placeholder = (building['entityRef'] == 'container_type' and len(existing) == 1
                            and not existing[0].get('localCreated')
                            and state.get('inventory', {}).get(str(building.get('materialType')), 0) == 0)
             if not placeholder:
@@ -423,7 +540,7 @@ class OriginalBuildingRules:
         ident = data.get('userFunBuildingTypeId')
         if not isinstance(ident, str) or not ident:
             raise ValueError('Fun building identifier required')
-        deleted = state.setdefault('deletedFunBuildings', [])
+        deleted = state.get('deletedFunBuildings', [])
         if ident in deleted:
             return {}
         entities = state['world']['entities']
@@ -435,12 +552,18 @@ class OriginalBuildingRules:
                for job in active_work(state)):
             raise ValueError('Building is in use')
         definition = self._item('fun_building', entity['templateId'])
+        activity = self._item('fun_activity', definition['funActivity'])
+        # V12.14.3: permanent authored fun buildings have no replacement
+        # construction recipe. They must never be destroyed by a stale
+        # wear/remove callback from the client.
+        if str(activity.get('unbreakable', '0')) == '1':
+            raise ValueError('Permanent fun building cannot be removed')
         material = str(definition['materialType'])
         state['world']['entities'] = [value for value in entities if value.get('id') != ident]
         state['inventory'][material] = max(0, state['inventory'].get(material, 0) - 1)
         if not state['inventory'][material]:
             state['wants'] = [want for want in state.get('wants', [])
                               if str(want.get('MaterialID')) != material]
-        deleted.append(ident)
+        state.setdefault('deletedFunBuildings', deleted).append(ident)
         state['revision'] = int(state.get('revision', 0)) + 1
         return {}

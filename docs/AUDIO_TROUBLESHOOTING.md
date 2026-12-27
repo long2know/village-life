@@ -82,10 +82,10 @@ The report shows:
 
 ### Launcher
 
-On the **Settings** page, the **Game audio** card shows the bound instance's
-CPU cores and warns when the allocation is below four. It never offers a
-"turn music on" button; music is on by default and the user's saved choice is
-left alone.
+The launcher no longer has a **Game audio** card on the Settings page. Use the
+read-only `audio-status` command to check the bound instance's CPU
+allocation; it never offers a "turn music on" button, music is on by default,
+and the user's saved choice is left alone.
 
 ## If four cores is not enough
 

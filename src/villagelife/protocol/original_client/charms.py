@@ -100,6 +100,7 @@ class OriginalBabyCharmRules:
             'equipment': seed['equipment'], 'genetics': '', 'relations': [], 'skills': skills,
             'wants': [], 'clothing': [], 'isCommunityVillager': 'false', 'retireAt': 0, 'retireEventID': 0,
             'acquisitionKind': 'adultCharm', 'comingOfAgeSkill': profession, 'comingOfAgeCompletedAt': at,
+            'joinedVillageAt': at,  # VILLAGE_HISTORY_GACHA_V1
         }
         entities.append(person)
         collection = state.setdefault('villagerCollection', {})

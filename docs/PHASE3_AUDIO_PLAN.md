@@ -19,8 +19,6 @@ The product response is deliberately small and read-only:
 
 - `audio-status` reports the saved toggles, the area music mapping and the bound
   instance's CPU allocation.
-- The launcher's Settings page has a **Game audio** card that shows the
-  instance's cores and warns below four.
 - Audio defaults are untouched. A saved `musicEnabled=false` is never changed.
 
 ## 2. Corrected problem statement
@@ -154,12 +152,11 @@ APK, native library or `bluestacks.conf`.
 - `audio_cpu_advice()` returns a plain-language fix for allocations below four
   and `None` for adequate or unknown allocations.
 
-### 4.3 Launcher card
+### 4.3 Launcher card (removed)
 
-`windows/launcher/Dashboard.cs` adds a **Game audio** card to Settings. It
-shows the bound instance's CPU cores, warns below four, and explains that the
-server stores the game's two switches without changing them. It refreshes when
-the Settings page opens and via **Check game audio**. It never enables music.
+The launcher's Settings page no longer has a **Game audio** card or
+**Check game audio** button; the card never actually fixed audio playback.
+Use the read-only `audio-status` command instead.
 
 ### 4.4 Documentation
 

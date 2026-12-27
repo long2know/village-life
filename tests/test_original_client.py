@@ -34,15 +34,17 @@ def fake_tables(db:Path):
                                           {'id':'4','refId':'jill','name':'Other','villagerType':'1','startAge':'21'}],
             'area':[{'id':'1','scenario':'2'}],
             'farm_building':[{'id':'0','numPlots':'1'}],
-            'building_type':[{'id':'35','entityRef':'farm_building','entityID':'0','materialType':'700'}],
-            'building_task':[{'id':'8','buildingType':'35','parentId':'-1'}],
+            'building_type':[{'id':'35','entityRef':'farm_building','entityID':'0','materialType':'700'},
+                             {'id':'36','entityRef':'workshop','entityID':'0','materialType':'900'}],
+            'building_task':[{'id':'8','buildingType':'35','parentId':'-1','allowMultiple':'0'},
+                             {'id':'9','buildingType':'36','parentId':'-1','allowMultiple':'0'}],
             'villager_skill':[{'id':'2','area':'1'},{'id':'3','area':'1'},{'id':'8','area':'2'}],
             'farming_plot':[{'id':'0'}],
             'scenario':[{'id':'2','data':'<scenario><entities /></scenario>'}],
             'decor_item':[{'id':'7','isScenery':'0','multiPlacement':'1',
                            'requirement_set':'12','price_coins':'60','price_gems':'0',
-                           'material_type':'700'}],
-            'material_type':[{'id':ident} for ident in ('130','231','232','323','325','700','1536')] + [
+                           'material_type':'702'}],
+            'material_type':[{'id':ident} for ident in ('130','231','232','323','325','700','702','900','1536')] + [
                 {'id':ident, 'learnDurationSec':'60', 'unlockLevel':'2',
                  'parentID':parent, 'area':'1', 'seasonal':'0'}
                 for ident,parent in (('178','-1'), ('179','178'))
@@ -146,6 +148,55 @@ class OriginalTravelTests(unittest.TestCase):
         self.assertEqual(rules.add(state, {'questTypeId': 12, 'objectId': '74'}, 101)['userQuest']['objectId'], '74')
         self.assertEqual(state['quests'], [next_story])
 
+    def test_get_quests_uses_native_parser_keys_for_active_and_completed_quests(self):
+        from villagelife.protocol.original_client.quests import OriginalQuestRules
+
+        active = {'id': 'local-quest-active', 'questTypeId': 12, 'objectId': '75',
+                  'amount': 1, 'createdAt': 100, 'villagerId': ''}
+        done = {'id': 'local-quest-done', 'questTypeId': 12, 'objectId': '74',
+                'amount': 1, 'createdAt': 90, 'villagerId': ''}
+        state = {'quests': [active], 'completedQuests': {
+            'local-quest-done': {'quest': done, 'completedAt': 110, 'response': {}},
+            'no-quest': {'completedAt': 120},
+            **{f'extra-{i}': {'quest': {**done, 'id': f'extra-{i}'}} for i in range(400)}}}
+        records = OriginalQuestRules.wire_quests(state)
+        self.assertEqual(records[0], {
+            'id': 'local-quest-active', 'isActive': 'true', 'status': 0,
+            'amount': 1, 'questTypeID': 12, 'objectid': '75', 'villagerid': 'null'})
+        self.assertEqual(len(records), 1 + 300)
+        self.assertTrue(all(r['status'] == 1 and r['isActive'] == 'false'
+                            for r in records[1:]))
+        self.assertEqual(records[-1]['id'], 'extra-399')
+        self.assertNotIn('questTypeId', records[0])
+        self.assertNotIn('objectId', records[0])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tables = root/'tables.sqlite'
+            fake_tables(tables)
+            repo = SqliteSaveRepository(root/'synthetic.sqlite')
+            game = OriginalClientGame(repo, OriginalDefinitions(tables))
+            identity, profile, _ = game.sessions.login('quest-wire-device')
+            def seed(payload):
+                payload['originalSave'] = {'normal': {
+                    'areaId': 1, 'revision': 1, 'world': {'entities': []},
+                    'user': {'userLevelID': 21, 'maxAreaId': 2}, 'inventory': {},
+                    'quests': [active],
+                    'completedQuests': {'local-quest-done': {
+                        'quest': done, 'completedAt': 110, 'response': {}}}}}
+                return {}
+            repo.mutate(identity.village_id, operation_key='seed', request={}, change=seed)
+            request = {'deviceId': 'quest-wire-device', 'pId': profile['pId'],
+                       'sessionId': profile['sessionId'], 'data': {'calls': [{
+                           'id': 'quests', 'service': 'ClientQuestService/GetQuests',
+                           'data': {}}]}}
+            call = game.process(request)['data']['calls'][0]
+            self.assertEqual(call['code'], 200)
+            quests = call['data']['userQuests']
+            self.assertEqual([(q['objectid'], q['status'], q['isActive']) for q in quests],
+                             [('75', 0, 'true'), ('74', 1, 'false')])
+            self.assertTrue(all({'id', 'isActive', 'status', 'amount', 'questTypeID',
+                                 'objectid', 'villagerid'} <= set(q) for q in quests))
+
     def test_story_transfer_can_precede_unlock_and_replays_without_moving_twice(self):
         from copy import deepcopy
         from villagelife.protocol.original_client.areas import AreaRules
@@ -153,6 +204,9 @@ class OriginalTravelTests(unittest.TestCase):
         class Definitions:
             def item(self, table, ident):
                 return {'unlockLevel': '10'}
+
+            def rows(self, table):
+                return []
 
             def scenario_for_area(self, area):
                 return {'name': 'Riverside'}, {'data': '<world><entities/></world>',
@@ -184,6 +238,12 @@ class OriginalTravelTests(unittest.TestCase):
         from villagelife.protocol.original_client.tutorial import TutorialRules
 
         class Definitions:
+            def item(self, table, ident):
+                raise KeyError((table, ident))
+
+            def rows(self, table):
+                return []
+
             def scenario_for_area(self, area):
                 scene = [{'id': 'river-shrine', 'templateType': 'shrine',
                           'position': {'x': 91, 'y': 72, 'areaId': 2}}] if area == 2 else []
@@ -476,8 +536,11 @@ class OriginalClientHttpTests(unittest.TestCase):
         types = [{'id':str(i + 1), 'genderType':str(i), 'minAge':'18', 'maxAge':'55',
                   'isDateable':'1', 'maxEnergy':'40', 'name':'Adult'} for i in range(2)]
         variants = [{'id':'20', 'Gender':'1', 'startAge':'22', 'name':'Guest',
-                     'equipment':{}, 'genetics':{}, 'villagerType':'2'}]
+                     'equipment':{'outfit':'1'}, 'genetics':{'skin':'1'}, 'villagerType':'2'},
+                    {'id':'21', 'Gender':'1', 'startAge':'24', 'name':'Other Guest',
+                     'equipment':{'outfit':'2'}, 'genetics':{'skin':'2'}, 'villagerType':'2'}]
         rows = {'villager_type':types, 'villager_starting_variation':variants,
+                'user_level':[{'levelNumber':'1','villagerXPCapacity':'40'}],
                 'relation_type':[{'id':str(i), 'Relationship':str(group), 'genderTypeId':str(gender)}
                                  for i,group,gender in [(4,2,1),(5,2,0),(8,4,1),(9,4,0)]]}
         settings = {'communityDatesAvailable':'2', 'communityDatesExpiry':'500',
@@ -492,7 +555,7 @@ class OriginalClientHttpTests(unittest.TestCase):
                     'templateType':'villager_type', 'templateId':1, 'gender':0,
                     'startAge':22, 'bornAt':now, 'equipment':{}, 'rarity':1,
                     'position':{'x':5, 'areaId':1}, 'relations':[]} for i in range(2)]},
-                'user':{'populationCap':4},
+                'user':{'populationCap':4,'userLevelID':1},
             }
             return {}
 
@@ -522,6 +585,11 @@ class OriginalClientHttpTests(unittest.TestCase):
             locals_by_suffix = {w['VillagerStringID'].rsplit('_',1)[1]:w['VillagerStringID'] for w in wishes}
             entries = rpc('ClientVillager/GetCommunityVillagers',{'Gender':1})['result']
             roster = [json.loads(entry['data']) for entry in entries]
+            # The native client resolves the portrait from the genetics/equipment
+            # pair, so the wire villager data must carry the authored genetics.
+            for npc in roster:
+                self.assertIn('genetics', npc['villager'])
+                self.assertIn('equipment', npc['villager'])
             for local,npc in zip(locals_by_suffix.values(),roster,strict=True):
                 rpc('ClientVillagerService/OptIntoCommunity',{'villagerId':local})
                 invite = {'ForUserIds':[int(npc['user']['id'])],
@@ -787,7 +855,7 @@ class OriginalClientHttpTests(unittest.TestCase):
         self.assertEqual(entities[0]['position'], decor['position'])
         inventory = call('ClientMaterialService/GetUserMaterialTypes', {}, 'inventory')
         amounts = {row['materialTypeId']:row['amount'] for row in inventory['data']['inventory']}
-        self.assertEqual((amounts[325], amounts[700], amounts[130]), (40, 1, 1))
+        self.assertEqual((amounts[325], amounts[702], amounts[130]), (40, 1, 1))
         self.assertNotIn('130', self.repo.read_village(identity.village_id).payload
                          ['originalSave']['normal']['inventory'])
         move = {**decor['position'], 'positionId': decor['position']['id'], 'rotation': 2}
@@ -807,10 +875,11 @@ class OriginalClientHttpTests(unittest.TestCase):
         def seed(payload):
             position = {'areaId':1,'x':100,'y':100,'rotation':0}
             base = {'templateType':'building_task','templateId':8,'serverPersisted':True}
+            other = {**base,'templateId':9}
             payload['originalSave']['normal'] = {
                 'areaId':1,'user':{},'inventory':{},'world':{'entities':[
                     {**base,'id':'obsolete','position':position},
-                    {**base,'id':'other-site','position':{**position,'y':150}},
+                    {**other,'id':'other-site','position':{**position,'y':150}},
                     {'id':'completed-farm','templateType':'farm_building','templateId':0,
                      'localCreated':True,'serverPersisted':True,'position':{**position,'y':101}},
                 ]},

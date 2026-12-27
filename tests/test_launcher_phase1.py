@@ -81,6 +81,12 @@ class LauncherPhase1Tests(unittest.TestCase):
         self.assertIn('int PickVillage(', program)
         self.assertIn('LocalVillageLabel(row)', program)
 
+    def test_settings_does_not_offer_the_ineffective_game_audio_check(self):
+        dashboard = source('Dashboard.cs')
+        self.assertNotIn('Heading("Game audio")', dashboard)
+        self.assertNotIn('Check game audio', dashboard)
+        self.assertNotIn('RefreshAudioStatus', dashboard)
+
     def test_tutorial_villages_are_listed_before_the_first_login(self):
         dashboard = source('Dashboard.cs')
         self.assertIn('"list-local-villages"', dashboard)

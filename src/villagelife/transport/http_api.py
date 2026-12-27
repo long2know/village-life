@@ -37,6 +37,7 @@ TICK_PATH = re.compile(r'^/v1/villages/([0-9a-f-]{36})/tick$')
 
 class ApiServer(ThreadingHTTPServer):
     daemon_threads = True
+    request_queue_size = 64
     # On Windows SO_REUSEADDR can let a second listener take the same port.
     allow_reuse_address = os.name != 'nt'
 
@@ -57,9 +58,19 @@ class ApiServer(ThreadingHTTPServer):
         self.original_login_lock = Lock()
         self.transport_key = transport_key
         self._workers = BoundedSemaphore(32)
+        self.embedded_android = False
 
     def process_request(self, request, client_address):
-        if not self._workers.acquire(blocking=False):
+        acquired = (self._workers.acquire(timeout=0.25) if self.embedded_android
+                    else self._workers.acquire(blocking=False))
+        if not acquired:
+            if self.embedded_android:
+                LOG.warning('android_http worker_limit')
+                try:
+                    request.settimeout(1)
+                    request.sendall(b'HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
+                except OSError:
+                    pass
             self.shutdown_request(request)
             return
         try:
@@ -80,6 +91,12 @@ class ApiHandler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     timeout = 15
 
+    # LOCAL_ADS_SERVER_V3
+    def _ad_rejection(self, reason):
+        if '/local-ads/' in self.path:
+            ads=getattr(self.server.original,'local_ads',None)
+            if ads is not None:ads._report('transport_rejected',reason=reason)
+
     def parse_request(self):
         if not super().parse_request():
             return False
@@ -88,6 +105,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 or len(self.headers.get_all('Host', [])) != 1
                 or self.headers.get('Origin') is not None
                 or self.headers.get('Sec-Fetch-Site') is not None):
+            self._ad_rejection('host_or_browser_policy')
             self.send_error(403, 'Native local client required')
             self.close_connection = True
             return False
@@ -101,11 +119,21 @@ class ApiHandler(BaseHTTPRequestHandler):
             prefix = '/' + self.server.transport_key + '/'
             supplied = self.path[:len(prefix)]
             if not secrets.compare_digest(supplied.encode('utf-8'), prefix.encode('ascii')):
+                self._ad_rejection('transport_key_mismatch')
                 self.send_error(403, 'Local client capability required')
                 self.close_connection = True
                 return False
             self.path = '/' + self.path[len(prefix):]
         return True
+
+    def end_headers(self):
+        # Android's legacy HTTP client can retain stale pooled connections.
+        # Explicit framing and close on local RPC (not asset downloads).
+        if (self.server.embedded_android and self.command == 'POST'
+                and urlsplit(self.path).path.startswith(('/web/', '/Playdemic.Community.Web/'))):
+            self.send_header('Connection', 'close')
+            self.close_connection = True
+        super().end_headers()
 
     def log_message(self, fmt: str, *args) -> None:
         # BaseHTTPRequestHandler's default request log includes the FULL URL,
@@ -159,15 +187,29 @@ class ApiHandler(BaseHTTPRequestHandler):
         except Exception:
             LOG.warning('Could not record missing request; HTTP response is unchanged')
 
+    # LOCAL_ADS_V1: the original parse_request still checks host and transport key.
+    def do_HEAD(self):
+        path = urlsplit(self.path).path
+        if self.server.original and path.startswith('/local-ads/video/'):
+            from villagelife.protocol.original_client.local_ads import handle
+            if handle(self, path): return
+        self.send_response(405)
+        self.send_header('Content-Length', '0')
+        self.end_headers()
+
     def do_GET(self):
         try:
             path = urlsplit(self.path).path
+            if self.server.original and path.startswith('/local-ads/'):
+                from villagelife.protocol.original_client.local_ads import handle
+                if handle(self, path): return
             if self.server.original and path != '/health' and not path.startswith('/v1/'):
                 return self._original_get(path)
             if path == '/health':
                 return self._json(200, {'ok': True, 'service': 'villagelife-revival-server', 'api': 1,
                                         'originalClientLogins': self.server.original_login_count,
-                                        'pid': os.getpid()})
+                                        'pid': os.getpid(),
+                                        'localAds': self.server.original.local_ads.diagnostic_status() if getattr(self.server.original,'local_ads',None) is not None else None})
             if path.startswith('/web/'):
                 self._record_missing('GET', path, 404)
                 return self._json(404, {'error': 'Original-client protocol is not implemented by this NEW backend'})
@@ -183,9 +225,60 @@ class ApiHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             self._fail(exc)
 
+    def _local_npc_chat(self, path):
+        # The existing parse_request has already verified the private local
+        # transport capability and rejected browser-originated requests.
+        if not (self.server.transport_key and
+                self.client_address[0] == '127.0.0.1' and
+                self.server.server_address[0] == '127.0.0.1' and
+                (self.server.embedded_android or getattr(self.server,'embedded_ios',False))):
+            raise PermissionError('Local NPC chat unavailable')
+        if self.command != 'POST':
+            raise InvalidAction('Local NPC chat requires POST')
+        service = {'/local-npc-chat/send':'LocalOfflineChat/Send',
+                   '/local-npc-chat/poll':'LocalOfflineChat/Poll',
+                   '/local-npc-chat/reset':'LocalOfflineChat/Reset',
+                   '/local-npc-chat/roster':'LocalOfflineChat/Roster'}.get(path)
+        if service is None:
+            raise InvalidAction('Unknown local NPC chat action')
+        game = self.server.original
+        ident = game.community.active_identity if game else None
+        if ident is None or not game.sessions.identity_is_current(ident):
+            raise PermissionError('Open your village first')
+        data = self._read_json()
+        room = data.get('room','chat1')
+        if not isinstance(room,str) or not room.startswith('chat') or not room[4:].isdigit() or len(room)>20:
+            raise InvalidAction('Invalid chat room ID')
+        if service.endswith('/Roster'):
+            if set(data)-{'room'}:
+                raise InvalidAction('Invalid chat roster request')
+            from villagelife.protocol.original_client.local_friends import _native_room_find, _CHAT_LOCK
+            with _CHAT_LOCK:
+                _native_room_find(ident.player_id,room)
+            state = (self.server.repo.read_village(ident.village_id).payload.get('originalSave') or {}).get('normal')
+            if not isinstance(state,dict):
+                raise PermissionError('Open your village first')
+            from villagelife.protocol.original_client.local_friends import native_chat_users
+            return self._json(200,{'users':native_chat_users(state,ident.player_id,game.community.dating.world)})
+        if service.endswith('/Send'):
+            if set(data)-{'text','room'} or not isinstance(data.get('text'),str) or not data['text'].strip() or len(data['text']) > 300 or len(data['text'].encode('utf-8')) >= 511:
+                raise InvalidAction('Chat requires a text message of up to 300 characters')
+            state = (self.server.repo.read_village(ident.village_id).payload.get('originalSave') or {}).get('normal')
+            if not isinstance(state,dict):
+                raise PermissionError('Open your village first')
+        else:
+            if set(data)-{'room'}:
+                raise InvalidAction('Invalid chat poll/reset request')
+            # Poll and reset use memory only, without re-reading a large save.
+            state = {}
+        from villagelife.protocol.original_client.local_friends import offline_chat
+        return self._json(200,offline_chat(state,ident.player_id,service,data))
+
     def do_POST(self):
         try:
             path = urlsplit(self.path).path
+            if path.startswith('/local-npc-chat/'):
+                return self._local_npc_chat(path)
             if self.server.original and path.rstrip('/') in {
                 '/web/ClientService/Login', '/web/ClientService/Process',
                 '/Playdemic.Community.Web/Client/Home', '/web/Playdemic.Community.Web/Client/Home',
@@ -284,10 +377,24 @@ class ApiHandler(BaseHTTPRequestHandler):
                 response=self.server.original.community.process(request)
             else:
                 response=self.server.original.process(request)
+            if path.endswith('/Process'):
+                try:self.server.original.local_ads.trace_rpc(request,response)
+                except Exception:LOG.exception('Local ads diagnostics failed; response kept')
             self._binary(200,original_encode(response,compressed=mode=='zlib-xor'))
+            if path.endswith('/Process'):
+                maintenance = getattr(self.server.original, 'v7_after_response', None)
+                if maintenance is not None:
+                    try:
+                        maintenance(request)
+                    except Exception:
+                        LOG.exception('V7 maintenance failed after reply; response kept')
             if path.endswith('/Login') and response.get('code') == 200:
                 with self.server.original_login_lock:
                     self.server.original_login_count += 1
+            return
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            self.close_connection = True
+            LOG.warning('android_http client_disconnected_during_rpc_reply')
             return
         except (ValueError, KeyError, TypeError) as exc:
             LOG.info('Rejected original-client request: %s',type(exc).__name__)
@@ -329,6 +436,10 @@ class ApiHandler(BaseHTTPRequestHandler):
 
 def serve(repo: SqliteSaveRepository, port: int = 8765, *, original=None, assets=None, transport_key=None) -> None:
     with ApiServer(('127.0.0.1', port), repo, original, assets, transport_key=transport_key) as server:
+        # The prepared original Android client keeps legacy connection reuse;
+        # use explicit close/worker-limit handling and enable local NPC chat.
+        if original is not None:
+            server.embedded_android = True
         begin_diagnostic_run(repo)
         LOG.info('Village Life new API listening on 127.0.0.1:%d', port)
         server.serve_forever(poll_interval=0.2)

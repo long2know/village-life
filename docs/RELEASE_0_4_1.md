@@ -27,9 +27,9 @@ This update brings the improvements developed since the last public release,
   rows that could prevent otherwise supported tasks from completing.
 - Added local-server request protections, bounded resource handling, and build
   provenance/checksums. This is not a network-isolation certification.
-- Added read-only audio diagnostics and a launcher **Game audio** check.
+- Added read-only audio diagnostics (`python -m villagelife audio-status`).
   Distorted background music on low-CPU BlueStacks instances is addressed by
-  allocating at least four vCPUs; the launcher now warns when the bound instance
+  allocating at least four vCPUs; the report warns when the bound instance
   has fewer. Sound effects were unaffected.
 - Gems can still be added from the launcher without restarting the game: the
   running client is asked to re-read its inventory, so the HUD counter updates
@@ -68,8 +68,8 @@ is still required; no separate game archive download is needed.
 The Windows installer is unsigned. Launcher text is currently English. Some
 seasonal/clothing features and reported visual/input stalls remain under
 investigation. If background music distorts, give the BlueStacks instance at
-least four CPU cores (Settings -> Performance) and restart it; the launcher's
-Settings -> Game audio card reports the current allocation. In-game gem offers
+least four CPU cores (Settings -> Performance). The read-only
+`audio-status` command reports the current allocation. In-game gem offers
 are fulfilled by the local server rather than Google Play, so no Play purchase,
 receipt or signed-in Play account is required; gems can also be added from
 **Settings -> Gems** in the launcher. Server improvements do not guarantee a particular frame rate or speed
