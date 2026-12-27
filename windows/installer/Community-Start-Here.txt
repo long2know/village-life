@@ -1,4 +1,4 @@
-VILLAGE LIFE COMMUNITY UPDATE 0.4.1
+VILLAGE LIFE COMMUNITY UPDATE 0.5.0
 
 Close your previous launcher before starting this build.
 If you already use the SQLite reliability test, open the new launcher

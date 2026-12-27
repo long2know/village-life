@@ -55,13 +55,13 @@ class SupportTests(unittest.TestCase):
                 'validation':{'revision':'abc123','passed':True,'dirty_source':False},
                 'source_sha256':'deadbeef','authenticode_signed':False,
                 'payload_sha256':{'private/file':'secret'}}))
-            out=export_support(path/'support.zip', bind, launcher_version='0.4.1',
+            out=export_support(path/'support.zip', bind, launcher_version='0.5.0',
                                manifest=manifest, repo=repo)
             with zipfile.ZipFile(out) as z:
                 diagnostics=json.loads(z.read('diagnostics.json'))
                 missing=json.loads(z.read('missing-requests.json'))
-            self.assertEqual(diagnostics['server_version'], '0.4.1')
-            self.assertEqual(diagnostics['launcher_version'], '0.4.1')
+            self.assertEqual(diagnostics['server_version'], '0.5.0')
+            self.assertEqual(diagnostics['launcher_version'], '0.5.0')
             self.assertEqual(diagnostics['build']['revision'], 'abc123')
             self.assertTrue(diagnostics['build']['validation_passed'])
             self.assertEqual(diagnostics['instance_id'], 'Pie64_4')

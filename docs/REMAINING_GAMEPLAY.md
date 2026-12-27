@@ -1,15 +1,16 @@
 # Current source and remaining restoration work
 
-Community release **0.4.1** includes the accumulated save-performance and
-reliability fixes, updated launcher, reviewed BlueStacks detection changes and
-the community ticket repairs below. See [release notes](RELEASE_0_4_1.md).
+Community release **0.5.0** includes standalone gameplay parity, the restored
+Achievements menu, launcher themes and village management tools, gem-store
+polish, and the accumulated save-performance, reliability and community ticket
+repairs below. See [release notes](RELEASE_0_5_0.md).
 
 The [21 November ticket review](TICKET_REVIEW_20261121.md) separates duplicate
 public-build reports, new repairs, existing source fixes and remaining client or
 seasonal gaps. New repairs include starter mastery tools, hero beds, separate
 workshops, skill recovery, regional wishes and remaining history-scan costs.
 
-## Standalone parity update (unreleased branch work)
+## Standalone parity update (0.5.0)
 
 The PC/emulator server now includes backend gameplay ported from the standalone
 mobile APK reference (embedded server), adapted to this repository's schema and
@@ -83,7 +84,7 @@ and BlueStacks instance separate until the imported village is checked.
 
 ## Validation
 
-The integrated regression run passes **265** tests, including the
+The integrated regression run passes **279** tests, including the
 standalone-parity fixtures, original transport tests for `/local-ads/*`,
 `/local-npc-chat/*` and embedded headers, and PR #9's 29 discovery tests.
 Prior private desktop checks cover the new launcher pages, setup/chooser
