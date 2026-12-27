@@ -36,7 +36,7 @@ public sealed partial class VillageLifeWindow {
             AutoScaleMode=AutoScaleMode.Font, AutoSize=true, AutoSizeMode=AutoSizeMode.GrowAndShrink
         };
         var layout=SetupDialogLayout(480);
-        layout.Controls.Add(SetupText($"Add gems to {labels[selected]}. If the game is open, it will restart after the gems have been saved.",480));
+        layout.Controls.Add(SetupText($"Add gems to {labels[selected]}. A running game updates within a few seconds.",480));
         var amount=new TextBox {Text="1000", Width=200};
         var add=SetupButton("Add Gems");
         var cancel=SetupButton("Cancel",DialogResult.Cancel);
@@ -66,13 +66,11 @@ public sealed partial class VillageLifeWindow {
         amount.Select(0,amount.Text.Length);
         ThemeManager.Apply(dialog);
         if (dialog.ShowDialog(this)!=DialogResult.OK) return;
-        bool restart=backend is {HasExited:false};
         SetStage(25,"Adding gems to your selected village…");
         using var result=JsonDocument.Parse(await ReadTool(60,"--db",database,"add-local-gems",
             value.ToString(CultureInfo.InvariantCulture),"--village-id",villageId));
         var balance=result.RootElement.GetProperty("balance").GetDecimal();
         Log($"Added {value:N0} gems. Your balance is {balance:N0}.");
         SetStage(100,"Gems added to your selected village.");
-        if (restart) { await Stop(); await Play(); }
     }
 }

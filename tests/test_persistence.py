@@ -67,6 +67,19 @@ class PersistenceTests(unittest.TestCase):
         copy = SqliteSaveRepository(dest)
         self.assertEqual(copy.read_village(self.village).account_id, self.account)
 
+    def test_adding_gems_asks_the_running_game_to_refresh_its_hud(self):
+        village = self.repo.create_village(
+            self.account, {'originalSave': {'normal': {
+                'areaId': 3, 'inventory': {'323': 10}}}})
+        self.assertEqual(run(['--db', str(self.repo.path), 'add-local-gems', '500',
+                              '--village-id', village]), 0)
+        world = self.repo.read_village(village).payload['originalSave']['normal']
+        self.assertEqual(world['inventory']['323'], 510)
+        notice = world['storageInventoryRefresh']
+        self.assertEqual(notice['areaId'], 3)
+        self.assertTrue(notice['id'].startswith('local-storage-refresh-'))
+        self.assertEqual(world['storageInventoryMessages'], [notice['id']])
+
     def test_unsupported_schema_raises_an_actionable_error(self):
         with self.repo.connect() as db:
             db.execute("UPDATE metadata SET value='99' WHERE key='schema_version'")

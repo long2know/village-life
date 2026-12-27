@@ -20,7 +20,8 @@ from villagelife.protocol.original_client.world import OriginalWorldRules
 from villagelife.protocol.original_client.areas import AreaRules
 from villagelife.protocol.original_client.work import OriginalWorkRules
 from .buildings import OriginalBuildingRules
-from villagelife.protocol.original_client.economy import OriginalEconomyRules
+from villagelife.protocol.original_client.economy import (
+    GEM_PACK_OFFSET, OriginalEconomyRules)
 from villagelife.protocol.original_client.randomness import new_state
 from villagelife.protocol.original_client.inventory import OriginalInventoryRules, InsufficientGems
 from villagelife.protocol.original_client.collection import COLLECT, collect_villager, read_collection
@@ -64,6 +65,12 @@ RPC_TIMING_PHASES = {
 }
 
 LOG = logging.getLogger(__name__)
+# The client stores these epochs in signed 32-bit integers and Script_1925
+# filters the sale window with signed branches.  An epoch above 2**31-1 turns
+# negative on the client and is treated as already expired, which drops every
+# record and leaves the gem purchase index at -1 (missing screen sprites and a
+# junk HUD sale banner).  Stay just inside the signed limit.
+GEM_SALE_END_EPOCH = 2147483600
 BIRTH_COST_CHECKS = BABY_CHARM_SERVICES | {
     CONCEIVE, 'ClientStartupService/GetStartupInfo', 'ClientStartupService/GetAreaContent',
 }
@@ -72,8 +79,7 @@ OPTIONAL_EMPTY={'ClientAnalyticsService/Install','ClientAnalyticsService/Tutoria
 'ClientAnalyticsService/Event','ClientAnalyticsService/Visit',
 'ClientDeviceService/SetDeviceInformation',  # Acknowledge push registration for offline play.
 'ClientAdvertisement/SyncVideoWatchedCount','ClientAdvertisement/PuppetShow',
-'ClientData/GetEmbedVideoData','ClientData/GetBannerData',
-'ClientData/GetGemSaleData'}
+'ClientData/GetEmbedVideoData','ClientData/GetBannerData'}
 
 TUTORIAL_SERVICES={'ClientUserHashService/GetUserHash',
 'ClientUserHashService/SetActiveSequence','ClientUserHashService/SetVillagerName',
@@ -86,7 +92,8 @@ NORMAL_READ={'ClientStartupService/GetStartupInfo','ClientStartupService/GetArea
 'ClientUserBundleService/GetUserBundles','ClientUserService/GetUserPayments',
 'ClientUserService/GetUserNotifications','ClientStartupService/GetStartupInfoForExtras',
 'ClientWant/AllWants','ClientVillagerService/GetUserGachaVillagers',
-'ClientRequestService/GetPaginatedSentRequests','ClientRequestService/GetPaginatedReceivedRequests'}
+'ClientRequestService/GetPaginatedSentRequests','ClientRequestService/GetPaginatedReceivedRequests',
+'ClientData/GetGemSaleData'}
 NORMAL_READ |= MARRIAGE_READS
 NORMAL_READ|={'ClientVillagerService/GetVillagerRelations','ClientVillagerService/GetVillagerSkills'}
 
@@ -422,6 +429,19 @@ class OriginalClientGame:
                             cost, balance, cost - balance)
                 return
 
+    def _queue_inventory_refresh(self, normal):
+        """Ask the client to re-fetch inventory on its next message poll.
+
+        Wallet-only changes (gems added by the launcher) do not move the
+        client's cached material list by themselves, so the HUD would keep the
+        old balance until the world reloaded.  This is the same pending notice
+        the client already raises when a village switches area.
+        """
+        message = 'local-storage-refresh-' + uuid.uuid4().hex
+        normal['storageInventoryRefresh'] = {'id': message, 'areaId': normal['areaId']}
+        normal['storageInventoryMessages'] = [
+            *normal.get('storageInventoryMessages', [])[-7:], message]
+
     def _execute(self, ident, call, service:str, data:dict, save, *, legacy_import=False, pending=None)->dict:
         if not isinstance(save,dict):raise ValueError('Original tutorial not initialised; log in again')
         if service in NORMAL_READ and service!='ClientStartupService/GetAreaContent':
@@ -533,10 +553,7 @@ class OriginalClientGame:
                 previous_area = normal['areaId']
                 result=self.areas.view(normal,data.get('areaId'),now)
                 if normal['areaId'] != previous_area:
-                    message = 'local-storage-refresh-' + uuid.uuid4().hex
-                    normal['storageInventoryRefresh'] = {'id': message, 'areaId': normal['areaId']}
-                    normal['storageInventoryMessages'] = [
-                        *normal.get('storageInventoryMessages', [])[-7:], message]
+                    self._queue_inventory_refresh(normal)
                 result['inventory'] = self.materials.list_items(normal)
                 save.setdefault('gameSettings', {})['lastViewedArea'] = str(normal['areaId'])
                 self.wants.daily.project_energy(result['areaJson']['entities'],now)
@@ -569,6 +586,13 @@ class OriginalClientGame:
                     result=self.economy.buy_material(normal,data,operation_key)
                 elif service=='ClientMaterialService/BuyStoreItem':
                     result=self.economy.buy_store_item(normal,data,operation_key)
+                    store_id=data.get('storeItemId')
+                    if (isinstance(store_id,int) and not isinstance(store_id,bool)
+                            and store_id>=GEM_PACK_OFFSET):
+                        # The gem dialog is refreshed by the prepared client; the
+                        # HUD wallet needs the same pending notice the launcher's
+                        # Add Gems path uses so the new balance appears at once.
+                        self._queue_inventory_refresh(normal)
                 elif service=='ClientMaterialService/SellMaterialType':
                     result=self.economy.sell_material(normal,data,operation_key)
                 else:
@@ -720,6 +744,38 @@ class OriginalClientGame:
         if service=='ClientStartupService/GetStartupInfoForExtras':
             return {'OfflineConsumptionMessageModel':self._offline_inbox_summary()}
         if service=='ClientWant/AllWants':return {'result':list(world.get('wants',[]))}
+        if service=='ClientData/GetGemSaleData':
+            # Every gem pack is free on the local server.  Always serve the
+            # non-payer authored set: it is the only GemPurchaseSet that carries
+            # the HUDSaleTag/HeaderSubtitleBanner layout keys used by the store
+            # HUD.  Local purchases never create Google Play payments, so the
+            # payer/non-payer split is meaningless here.
+            gem_sets = self.defs.matching('GemPurchaseSet', 'PayerType', '2')
+            if not gem_sets:
+                gem_sets = self.defs.rows('GemPurchaseSet')
+            if not gem_sets:
+                return {'result': {'GemSaleBehaviours': []}}
+            gem_set = gem_sets[0]
+            set_id = gem_set['id']
+            # Get all items for this GemPurchaseSet
+            items = self.defs.matching('GemPurchaseSetItem', 'GemPurchaseSet', str(set_id))
+            # Build GemSaleBehaviours records: GemPurchaseSetId, Priority, StartEpoch, EndEpoch
+            behaviours = []
+            for item in items:
+                start_epoch = max(0, int(item.get('StartEpoch') or 0))
+                try:
+                    end_epoch = int(item.get('EndEpoch') or GEM_SALE_END_EPOCH)
+                except (TypeError, ValueError):
+                    end_epoch = GEM_SALE_END_EPOCH
+                if end_epoch <= 0:
+                    end_epoch = GEM_SALE_END_EPOCH
+                behaviours.append({
+                    'GemPurchaseSetId': str(item.get('GemPurchaseSet', set_id)),
+                    'Priority': str(item.get('Priority', item.get('PanelOrder', '0'))),
+                    'StartEpoch': str(start_epoch),
+                    'EndEpoch': str(min(end_epoch, GEM_SALE_END_EPOCH)),
+                })
+            return {'result': {'GemSaleBehaviours': behaviours}}
         raise NotImplementedError(service)
 
     @staticmethod

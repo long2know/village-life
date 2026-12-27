@@ -16,6 +16,7 @@ public sealed partial class VillageLifeWindow {
     readonly Label homeStatus=Body("Click Play. We will guide you through any steps still needed.");
     readonly Label saveStatus=Body("Save information has not been loaded yet.");
     readonly Label backupStatus=Body("No backup information loaded yet.");
+    readonly Label audioStatus=Body("Game audio setup has not been checked yet.");
     readonly Label elapsedStatus=new(){AutoSize=true};
     readonly Label[] checklist=Enumerable.Range(0,4).Select(_=>Body("")).ToArray();
     readonly ListBox villages=new(){Dock=DockStyle.Top,Height=160,HorizontalScrollbar=true,IntegralHeight=false,AccessibleName="Saved villages"};
@@ -31,6 +32,7 @@ public sealed partial class VillageLifeWindow {
     string retryName="",currentPage="Play",currentAction="";
     int checklistPosition=-1;
     bool checklistRunning;
+    bool audioChecking;
 
     static Label Body(string text)=>new(){Text=text,AutoSize=true,Margin=new Padding(0,3,0,8),Tag="wrap",UseMnemonic=false};
     static Label Heading(string text)=>new(){Text=text,AutoSize=true,Font=new Font("Segoe UI",11,FontStyle.Bold),Margin=new Padding(0,0,0,8),Tag="wrap"};
@@ -135,7 +137,11 @@ public sealed partial class VillageLifeWindow {
 
         var settingsPage=Page("Settings","Manage setup and optional tools. Your current village is shown on Play.");
         settingsPage.Controls.Add(Card(Heading("BlueStacks and connection"),Body("Change the dedicated instance or run setup again. Stop the server before changing instances."),Row(ActionButton("Set up / change instance",Setup),ActionButton("Check connection",Connection))));
-        settingsPage.Controls.Add(Card(Heading("Gems"),Body("Add a whole number of gems to a selected village. If the game is running, it restarts after the change is saved."),ActionButton("Add Gems",AddGems)));
+        settingsPage.Controls.Add(Card(Heading("Game audio"),
+            Body("The game plays its music and effects itself from files stored in BlueStacks. This server only remembers the Music and Sound switches from the game's Settings and never changes them. If music crackles while short effects sound fine, the instance usually needs more CPU cores."),
+            audioStatus,
+            Row(ActionButton("Check game audio",RefreshAudioStatus))));
+        settingsPage.Controls.Add(Card(Heading("Gems"),Body("Add a whole number of gems to a selected village. A running game picks up the new balance by itself, without restarting."),ActionButton("Add Gems",AddGems)));
         themeChoice.Items.AddRange(["Light","Dark"]);
         themeChoice.SelectedIndex=ThemeManager.Dark?1:0;
         themeChoice.SelectedIndexChanged+=(_,_)=>ChangeTheme(themeChoice.SelectedIndex==1);
@@ -156,6 +162,7 @@ public sealed partial class VillageLifeWindow {
             pair.Value.AccessibleDescription=pair.Key==name?"Selected page":"Open "+pair.Key;
         }
         pageTitle.Text=name;pages[name].BringToFront();
+        if(name=="Settings")_=RefreshAudioStatus();
     }
     void ApplyTheme() {
         ThemeManager.Apply(this);
@@ -222,6 +229,30 @@ public sealed partial class VillageLifeWindow {
         if(message.Contains("VL-TOOL-TIMEOUT"))return "This step took longer than expected. Check the selected BlueStacks window for prompts, then retry.";
         if(message.Contains("VL-GUEST-BACKEND"))return "BlueStacks could not reach the local game server. Check the selected instance, then retry. Use Create support report if this continues.";
         return message.Length<=650?message:message[..650]+"… Open Technical log for details.";
+    }
+    async Task RefreshAudioStatus() {
+        if(audioChecking)return;
+        audioChecking=true;
+        try {
+            if(!File.Exists(ServerExe)){audioStatus.Text="Game audio can be checked once setup is complete.";return;}
+            using var report=JsonDocument.Parse(await ReadTool(60,"audio-status"));
+            var instance=report.RootElement.GetProperty("instance");
+            int cores=instance.TryGetProperty("cores",out var value)&&value.ValueKind==JsonValueKind.Number?value.GetInt32():0;
+            string? name=instance.TryGetProperty("name",out var label)&&label.ValueKind==JsonValueKind.String?label.GetString():null;
+            string? advice=instance.TryGetProperty("advice",out var note)&&note.ValueKind==JsonValueKind.String?note.GetString():null;
+            if(cores>0) {
+                var instanceLabel=string.IsNullOrEmpty(name)?"Your BlueStacks instance":"BlueStacks instance “"+name+"”";
+                audioStatus.Text=$"{instanceLabel} uses {cores} CPU cores. "+(string.IsNullOrEmpty(advice)
+                    ?"Background music should play cleanly."
+                    :advice);
+            } else {
+                audioStatus.Text=string.IsNullOrEmpty(advice)
+                    ?"No BlueStacks instance is selected yet. Game audio uses that instance's CPU allocation."
+                    :advice;
+            }
+        } catch(Exception e) {
+            if(!IsDisposed) audioStatus.Text="Game audio could not be checked. "+FriendlyError(e.Message);
+        } finally {audioChecking=false;}
     }
     async Task RefreshVillageDetails() {
         var settings=Read();homeVillage.Text=string.IsNullOrEmpty(settings.ImportedVillage)

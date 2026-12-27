@@ -75,6 +75,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser('open-instance-manager')
     sub.add_parser('export-missing-requests')
     sub.add_parser('network-report')
+    a = sub.add_parser('audio-status'); a.add_argument('--village-id')
+    a.add_argument('--game-tables', type=Path, help='Resolve area background music from authored tables')
     a = sub.add_parser('verify-network'); a.add_argument('--port', type=int, choices=range(1, 65536), metavar='PORT')
     a = sub.add_parser('export-support'); a.add_argument('output', type=Path)
     a.add_argument('--launcher-version', default='')
@@ -153,6 +155,11 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(bs.adb_status(binding, once=args.once))); return 0
     if args.command == 'open-instance-manager':
         bs.open_manager(); print('Opened Multi-instance Manager'); return 0
+    if args.command == 'audio-status':
+        from villagelife.protocol.original_client.audio import report as audio_report
+        print(json.dumps(audio_report(args.db, village_id=args.village_id,
+                                      game_tables=args.game_tables,
+                                      binding=binding), indent=2)); return 0
     if args.command == 'network-report':
         from villagelife.platforms.network import report
         print(json.dumps(report(binding), indent=2)); return 0
@@ -316,6 +323,12 @@ def main(argv: list[str] | None = None) -> int:
             if total > 2_000_000_000:
                 raise ValueError('The resulting balance would exceed 2,000,000,000 gems.')
             stock['323'] = total
+            # Ask the running client to re-read inventory so the HUD counter
+            # follows the new balance instead of waiting for a reload.
+            message = 'local-storage-refresh-' + uuid.uuid4().hex
+            world['storageInventoryRefresh'] = {'id': message, 'areaId': world['areaId']}
+            world['storageInventoryMessages'] = [
+                *world.get('storageInventoryMessages', [])[-7:], message]
             return {'balance': total}
 
         _, result, _ = repo.mutate(village_id, operation_key=f'launcher:gems:{uuid.uuid4()}',

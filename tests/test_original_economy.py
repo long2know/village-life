@@ -23,6 +23,12 @@ class OriginalEconomyTests(unittest.TestCase):
                 {'id': '325', 'name': 'Coins', 'minPurchasable': '1', 'maxPurchasable': '99', 'unlockLevel': '1', 'gemsRatio': '0', 'coinsRatio': '0'},
                 {'id': '11', 'name': 'Wood', 'minPurchasable': '1', 'maxPurchasable': '10', 'unlockLevel': '1', 'gemsRatio': '2', 'coinsRatio': '3'}],
             'store_item': [{'id': '1', 'price_gems': '5', 'qty': '2', 'material_type': '11'}],
+            'currency_payment': [
+                {'id': '5', 'name': '2850 Gems', 'rewardSet': '415', 'isGems': '1'},
+                {'id': '6', 'name': 'Not gems', 'rewardSet': '416', 'isGems': '0'}],
+            'reward_set_item': [
+                {'setId': '415', 'materialType': '323', 'quantity': '2850'},
+                {'setId': '416', 'materialType': '11', 'quantity': '1'}],
         }
         self.rules.defs.rows = lambda table: rows.get(table, original_rows(table))
         self.state = {'revision': 1, 'user': {'userLevelID': 1}, 'inventory': {'323': 20, '11': 5}}
@@ -40,6 +46,20 @@ class OriginalEconomyTests(unittest.TestCase):
         self.rules.buy_store_item(self.state, {'storeItemId': 1, 'multiples': 2}, 'store')
         self.assertEqual(self.state['inventory']['323'], 10.0)
         self.assertEqual(self.state['inventory']['11'], 9.0)
+
+    def test_gem_pack_purchase_grants_authored_gems_without_charging(self):
+        marked = 0x10000 + 5
+        self.rules.buy_store_item(self.state, {'storeItemId': marked, 'multiples': 1}, 'pack')
+        self.assertEqual(self.state['inventory']['323'], 2870.0)
+        # A retried request is idempotent and still grants nothing extra.
+        self.rules.buy_store_item(self.state, {'storeItemId': marked, 'multiples': 1}, 'pack')
+        self.assertEqual(self.state['inventory']['323'], 2870.0)
+        self.assertEqual(list(self.state['gemPackReceipts']), ['pack'])
+
+    def test_gem_pack_rejects_definitions_that_grant_no_gems(self):
+        with self.assertRaisesRegex(ValueError, 'grants no gems'):
+            self.rules.buy_store_item(
+                self.state, {'storeItemId': 0x10000 + 6, 'multiples': 1}, 'pack')
 
     def test_imported_daily_wheel_keeps_eligible_streak_and_expires_after_a_day(self):
         self.state['user'].update(NextDailySpinAt=100, NextDailySpinIncrement=7)

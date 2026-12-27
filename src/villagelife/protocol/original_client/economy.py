@@ -14,6 +14,14 @@ from .catalog import OriginalDefinitions
 from .inventory import OriginalInventoryRules, spend_gems
 from .randomness import new_state, randbelow
 
+# The prepared client rewrites the gem-store offer call to
+# Script_2290_ServerBuyStoreItem and adds this marker to the currency_payment
+# id.  It keeps real store items (oil, etc.) on the normal id range while
+# letting the server recognise a local gem-pack purchase without any Google
+# Play billing or receipt.  Keep in sync with tools/prepare_original_client.py.
+GEM_PACK_OFFSET = 0x10000
+GEM_MATERIAL = '323'
+
 
 class OriginalEconomyRules:
     def __init__(self, definitions: OriginalDefinitions, inventory: OriginalInventoryRules | None = None):
@@ -79,6 +87,8 @@ class OriginalEconomyRules:
         item_id, multiples = data.get('storeItemId'), data.get('multiples')
         if isinstance(item_id, bool) or not isinstance(item_id, int) or isinstance(multiples, bool) or not isinstance(multiples, int) or not 1 <= multiples <= 100:
             raise ValueError('Store item and bounded positive multiples required')
+        if item_id >= GEM_PACK_OFFSET:
+            return self.buy_gem_pack(state, data, receipt)
         item = self._item('store_item', item_id)
         cost, amount = int(item['price_gems']) * multiples, int(item['qty']) * multiples
         if cost <= 0 or amount <= 0:
@@ -88,6 +98,34 @@ class OriginalEconomyRules:
             return self._inventory_response(state)
         key = str(item['material_type'])
         state['inventory'][key] = float(self._number(state['inventory'].get(key, 0)) + amount)
+        state['revision'] = int(state.get('revision', 0)) + 1
+        return self._inventory_response(state)
+
+    def buy_gem_pack(self, state: dict, data: dict, receipt: str) -> dict:
+        """Grant the authored gems for a gem-store offer, without any billing.
+
+        The prepared client routes offer taps through the normal local store
+        request and marks the currency_payment id with ``GEM_PACK_OFFSET``.
+        Packs are a one-time local grant: no gems are charged, and the receipt
+        key makes a retried request idempotent.
+        """
+        marked_id, multiples = data.get('storeItemId'), data.get('multiples')
+        if isinstance(marked_id, bool) or not isinstance(marked_id, int) or isinstance(multiples, bool) or not isinstance(multiples, int) or not 1 <= multiples <= 100:
+            raise ValueError('Gem pack and bounded positive multiples required')
+        payment = self._item('currency_payment', marked_id - GEM_PACK_OFFSET)
+        reward_set = str(payment.get('rewardSet'))
+        amount = sum(int(row.get('quantity') or 0)
+                     for row in self.defs.rows('reward_set_item')
+                     if str(row.get('setId')) == reward_set
+                     and str(row.get('materialType')) == GEM_MATERIAL) * multiples
+        if amount <= 0:
+            raise ValueError('Gem pack grants no gems')
+        request = {'storeItemId': marked_id, 'multiples': multiples,
+                   'gemsGranted': amount}
+        if not self._remember(state, 'gemPackReceipts', receipt, request):
+            return self._inventory_response(state)
+        state['inventory'][GEM_MATERIAL] = float(
+            self._number(state['inventory'].get(GEM_MATERIAL, 0)) + amount)
         state['revision'] = int(state.get('revision', 0)) + 1
         return self._inventory_response(state)
 

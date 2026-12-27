@@ -376,6 +376,42 @@ class OriginalClientHttpTests(unittest.TestCase):
         foreign = self.call(profile, 'ClientUserService/HandleUserMessages',
                             {'userMessageIds':'local-storage-refresh-foreign'}, 'foreign-ack')
         self.assertEqual(foreign['code'], 403, foreign)
+    def test_local_gem_pack_purchase_grants_gems_and_queues_a_hud_refresh(self):
+        profile = self.login('gem-pack')
+        identity = self.server.original.sessions.authenticate(profile)
+
+        def prepare(payload):
+            payload['originalSave']['normal'] = {
+                'areaId': 1, 'world': {'entities': []},
+                'user': {'maxAreaId': 0, 'userLevelID': 1},
+                'inventory': {'323': 10}, 'payments': [], 'revision': 0,
+            }
+            return {}
+
+        self.repo.mutate(identity.village_id, operation_key='fixture:gem-pack',
+                         request={}, change=prepare)
+        definitions = self.server.original.defs
+        original_rows = definitions.rows
+
+        def rows(table):
+            if table == 'currency_payment':
+                return [{'id': '5', 'rewardSet': '415', 'isGems': '1'}]
+            if table == 'reward_set_item':
+                return [{'setId': '415', 'materialType': '323', 'quantity': '2850'}]
+            return original_rows(table)
+
+        definitions.rows = rows
+        result = self.call(profile, 'ClientMaterialService/BuyStoreItem',
+                           {'storeItemId': 0x10000 + 5, 'multiples': 1}, 'gem-pack')
+        self.assertEqual(result['code'], 200, result)
+        world = self.repo.read_village(identity.village_id).payload[
+            'originalSave']['normal']
+        self.assertEqual(world['inventory']['323'], 2860)
+        self.assertTrue(world['storageInventoryRefresh']['id']
+                        .startswith('local-storage-refresh-'))
+        self.assertEqual(world['storageInventoryMessages'],
+                         [world['storageInventoryRefresh']['id']])
+
     def test_explicit_village_opens_on_replacement_device_without_reassigning_saves(self):
         from villagelife.protocol.original_client.sessions import OriginalClientSessions
 
