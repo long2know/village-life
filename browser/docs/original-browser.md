@@ -21,7 +21,7 @@ markers** shows alternate buttons.
 
 ### What runs where
 
-`src/VillageLife.Client` builds C# for .NET 10 WebAssembly. The browser
+`src/VillageLife.Client` builds C# for .NET 11 WebAssembly. The browser
 loads it when opening a village, not when displaying a tutorial checkpoint.
 On Android, JNI connects Java to native code and EGL sets up a drawing
 surface. Neither is a remote service. Here, JavaScript calls the C# module
@@ -89,8 +89,8 @@ python3 -m original_browser import-save /private/path/to/save-backup.sqlite3 "$V
 python3 -m original_browser serve --assets "$VILLAGELIFE_ORIGINAL_ASSETS" --state "$VILLAGELIFE_ORIGINAL_STATE"
 ```
 
-For a local build, use the .NET 10 SDK with the `wasm-tools` workload
-(`dotnet workload install wasm-tools` if missing). Publishing regenerates
+For a local build, use the .NET 11 SDK. No additional workload is required.
+Publishing copies the client from `wwwroot` in the publish output to
 `src/original_browser/wwwroot/dotnet/`; keep only build output there.
 The Docker web image builds the managed client itself, so hosting with
 Compose does not require a local .NET installation.

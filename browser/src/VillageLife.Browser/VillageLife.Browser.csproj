@@ -1,15 +1,12 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
   <PropertyGroup>
-    <OutputType>Exe</OutputType>
-    <RuntimeIdentifier>browser-wasm</RuntimeIdentifier>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <WasmMainJSPath>wwwroot/main.js</WasmMainJSPath>
+    <WasmFingerprintAssets>false</WasmFingerprintAssets>
     <WasmBuildNative>false</WasmBuildNative>
     <WasmEnableHotReload>false</WasmEnableHotReload>
     <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../VillageLife.Core/VillageLife.Core.csproj" />
-    <WasmExtraFilesToDeploy Include="wwwroot/**/*" TargetPath="%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

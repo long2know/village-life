@@ -28,7 +28,7 @@ using var bundle = app.Configuration["VILLAGELIFE_BUNDLE"] is { Length: > 0 } pa
 if (bundle is not null)
 {
     if (!bundle.GetFileInfo("index.html").Exists)
-        throw new InvalidOperationException("VILLAGELIFE_BUNDLE must point to the published browser AppBundle.");
+        throw new InvalidOperationException("VILLAGELIFE_BUNDLE must point to the browser's published wwwroot directory.");
     app.Use(async (context, next) =>
     {
         context.Response.Headers["Cross-Origin-Opener-Policy"] = "same-origin";

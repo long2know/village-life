@@ -8,7 +8,7 @@ on port `8782`. The unmodified APK runs inside Android in the browser tab,
 including its own local server. No BlueStacks or video streaming is involved.
 
 **For the original game data and revival saves**, use [original-assets browser mode](docs/original-browser.md)
-on port `8781`. The .NET 10 WebAssembly client decodes sprites and handles
+on port `8781`. The .NET 11 WebAssembly client decodes sprites and handles
 map input and timing. WebGL2 draws the scene from your locally supplied expansion.
 The Revival Server in this checkout runs the game rules. To play, import a save that
 already has a village. New profiles stay at the opening checkpoint: this
@@ -239,7 +239,7 @@ host preserves the page's `licenses.md`. No game is included in this image.
 ## Willowbank: standalone adaptation
 
 **Willowbank is a playable, clean-room browser adaptation** built with the same
-stack as NFL Blitz and Poly Vector Racer: C# simulation in .NET 10 WebAssembly,
+stack as NFL Blitz and Poly Vector Racer: C# simulation in .NET 11 WebAssembly,
 direct WebGL2 rendering, and an ASP.NET Core service. Its world, art, names, and
 game balance are newly authored; it does not need the APK, OBB, or original
 tables. It is not a full recreation of the Android game and does not import
@@ -282,11 +282,11 @@ strips the path prefix; the **Games hub** link then returns to `/`.
 
 ### Run without Docker
 
-With the .NET 10 SDK and `wasm-tools` workload installed:
+With the .NET 11 SDK (no additional workload required):
 
 ```sh
-dotnet publish src/VillageLife.Browser -c Release
-VILLAGELIFE_BUNDLE="$PWD/src/VillageLife.Browser/bin/Release/net10.0/browser-wasm/AppBundle" \
+dotnet publish src/VillageLife.Browser -c Release -o artifacts/wasm
+VILLAGELIFE_BUNDLE="$PWD/artifacts/wasm/wwwroot" \
   dotnet run --project src/VillageLife.SaveHost -c Release -- --urls http://127.0.0.1:8780
 ```
 
@@ -301,8 +301,8 @@ chapter and save boundaries. To witness the published build in headless Chrome:
 ```sh
 dotnet build src/VillageLife.SaveHost -c Release
 node tests/willowbank-browser.mjs \
-  src/VillageLife.Browser/bin/Release/net10.0/browser-wasm/AppBundle \
-  src/VillageLife.SaveHost/bin/Release/net10.0/VillageLife.SaveHost.dll
+  artifacts/wasm/wwwroot \
+  src/VillageLife.SaveHost/bin/Release/net11.0/VillageLife.SaveHost.dll
 ```
 
 Add `--nginx` on Linux with NGINX installed to exercise the container's site

@@ -93,7 +93,7 @@ This is a read-only dry run. Use `--apply` only on a **backup copy** with a new,
 
 First use requires a dedicated BlueStacks Pie64 instance. The launcher warns before replacing an installed original-signed app and keeps saves, prepared files, and the local signing identity in `%LOCALAPPDATA%\VillageLifeRevivalNext`. Guest network isolation has not been certified.
 
-Build the private test installer from PowerShell with Python dependencies, .NET 10, Inno Setup 6, and the downloaded JDK:
+Build the private test installer from PowerShell with Python dependencies, the .NET 11 SDK, Inno Setup 6, and the downloaded JDK:
 
 ```powershell
 .\windows\installer\Build-TestInstaller.ps1

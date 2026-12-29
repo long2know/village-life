@@ -1,5 +1,5 @@
 # Builds an explicitly labelled private reliability-test installer.
-# Run in PowerShell on Windows with Python/.venv + PyInstaller, .NET 10 SDK,
+# Run in PowerShell on Windows with Python/.venv + PyInstaller, .NET 11 SDK,
 # Inno Setup 6. All outputs are kept separate from the repository and old saves.
 [CmdletBinding()]
 param(
