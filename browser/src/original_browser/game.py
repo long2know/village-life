@@ -215,7 +215,7 @@ class BrowserVillage:
 
     def _title(self, table, key):
         row = self.defs._indexed(table).get(str(key))
-        return row["name"] if row else f"Original {table.replace('_', ' ')} #{key}"
+        return (row and (row.get("name") or row.get("title"))) or f"Original {table.replace('_', ' ')} #{key}"
 
     def _inventory_row(self, key, amount):
         row = self.defs._indexed("material_type").get(str(key))

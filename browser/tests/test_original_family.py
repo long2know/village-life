@@ -5,6 +5,8 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
+from villagelife.protocol.original_client.family import BIRTH_COOLDOWN_SECONDS
+
 from original_browser.assets import OriginalAssets
 from original_browser.game import ActionError, BrowserVillage
 from original_browser.saves import read_key
@@ -28,24 +30,43 @@ class FamilyTests(unittest.TestCase):
             def act(verb, **fields):
                 return browser.act({"action": verb, "requestId": str(uuid4()), **fields})
 
-            at = world["createdAt"] + browser.game.family.setting("childWantDelayAfterMarriage") + 1
-            with patch("time.time", return_value=at):
-                self.assertFalse(act("check-wishes", group="family")["families"][mother]["canTry"])
-                with self.assertRaises(ActionError):
-                    act("try-family", villager=mother)
+            # The starter twins count as the village's most recent birth.
+            at = world["lastVillageBirthAt"] + BIRTH_COOLDOWN_SECONDS
+            with patch("time.time", return_value=at - 1):
                 for person, bed in zip((father, mother), home["beds"]):
                     act("assign-bed", villager=person, home=home["id"], bed=bed["id"])
+                locked = act("check-wishes", group="family")["families"]
+                for person in (father, mother):
+                    self.assertFalse(locked[person]["canTry"])
+                    self.assertFalse(locked[person]["awaitingWish"])
+                with self.assertRaisesRegex(ActionError, "saved baby wish"):
+                    act("try-family", villager=mother)
+            with patch("time.time", return_value=at):
+                slot = {"villager": mother, "home": home["id"], "bed": home["beds"][1]["id"]}
+                act("empty-bed", **slot)
+                self.assertFalse(act("check-wishes", group="family")["families"][mother]["canTry"])
+                waiting = act("assign-bed", **slot)["families"]
+                for person in (father, mother):
+                    self.assertTrue(waiting[person]["awaitingWish"])
             for attempt in range(browser.game.family.setting("retriesBeforePregnancySuccess")):
                 with patch("time.time", return_value=at):
-                    self.assertTrue(act("check-wishes", group="family")["families"][mother]["canTry"])
-                    result = act("try-family", villager=mother)
+                    ready = act("check-wishes", group="family")["families"]
+                    for person in (father, mother):
+                        self.assertTrue(ready[person]["canTry"])
+                    result = act("try-family", villager=father if attempt == 0 else mother)
                     record = browser.normal()["pregnancies"][mother]
+                for person in (father, mother):
+                    self.assertFalse(result["families"][person]["canTry"])
+                    self.assertFalse(result["families"][person]["awaitingWish"])
+                self.assertIsNone(result["families"][father]["readyAt"])
                 if record["status"] == "pregnant":
                     self.assertEqual(result["actionNotice"], "Pregnancy started.")
                     break
                 self.assertIn("No pregnancy", result["actionNotice"])
-                at = max(result["families"][mother]["retryAt"],
-                         at + browser.game.family.setting("waitDurationAfterLastChildWantGen")) + 1
+                retry = record["attemptedAt"] + browser.game.family.setting("pregnancySkipRetryDuration")
+                for person in (father, mother):
+                    self.assertEqual(result["families"][person]["retryAt"], retry)
+                at = max(retry, at + browser.game.family.setting("waitDurationAfterLastChildWantGen")) + 1
             else:
                 self.fail("The original guaranteed-attempt boundary was not reached")
             due = result["families"][mother]["readyAt"]

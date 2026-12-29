@@ -23,18 +23,28 @@ class CareTests(unittest.TestCase):
 
     def test_matching_food_wish_debit_replay_and_shrine_transfer(self):
         view = self.act("check-wishes", group="food")
-        person = next(e for e in view["entities"] if e.get("canWork"))
-        wish = next(w for w in view["care"]["wishes"] if w["villager"] == person["id"] and w["category"] == "Food")
-        self.assertEqual((wish["material"], wish["name"], wish["canServe"]), (107, "Strawberries", True))
-        arguments = {"villager": person["id"], "wish": wish["id"], "material": 107}
+        foods = [w for w in view["care"]["wishes"] if w["category"] == "Food"]
+        missing = next(w for w in foods if w["stock"] < 1)
+        with self.assertRaisesRegex(ActionError, "Not enough material"):
+            self.act("serve-wish", villager=missing["villager"], wish=missing["id"], material=missing["material"])
+        self.assertEqual(self.game.snapshot()["inventory"], view["inventory"])
+
+        wish = next(w for w in foods if w["stock"] >= 1)
+        person = next(e for e in view["entities"] if e["id"] == wish["villager"])
+        material = self.game.defs.item("material_type", wish["material"])
+        stock = next(r["amount"] for r in view["inventory"] if r["id"] == str(wish["material"]))
+        self.assertEqual((wish["name"], wish["stock"], wish["canServe"]), (material["name"], stock, True))
+        arguments = {"villager": person["id"], "wish": wish["id"], "material": wish["material"]}
         with self.assertRaisesRegex(ActionError, "does not match"):
-            self.act("serve-wish", **{**arguments, "material": 6})
+            self.act("serve-wish", **{**arguments, "material": missing["material"]})
         fed = self.act("serve-wish", **arguments)
         self.assertNotIn(wish["id"], [w["id"] for w in fed["care"]["wishes"]])
-        self.assertEqual(next(r["amount"] for r in fed["inventory"] if r["id"] == "107"), wish["stock"] - 1)
+        self.assertIn(missing, fed["care"]["wishes"])
+        remaining = next((r["amount"] for r in fed["inventory"] if r["id"] == str(wish["material"])), 0)
+        self.assertEqual(remaining, stock - 1)
         self.assertEqual(self.act("serve-wish", **arguments)["inventory"], fed["inventory"])
         happy = next(e["happiness"] for e in fed["entities"] if e["id"] == person["id"])
-        self.assertEqual(happy, person["happiness"] + 2)
+        self.assertEqual(happy, person["happiness"] + float(material["xpRewardPerUnitConsumed"]))
         claimed = self.act("collect-happiness", villager=person["id"])
         self.assertEqual(claimed["care"]["shrineXp"], view["care"]["shrineXp"] + happy)
         self.assertEqual(next(e["happiness"] for e in claimed["entities"] if e["id"] == person["id"]), 0)
