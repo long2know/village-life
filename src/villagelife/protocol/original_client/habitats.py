@@ -21,12 +21,26 @@ from .shelter_removal import SERVICE as REMOVE_SHELTER, remove_shelter
 
 
 SHELTER_INTERVAL = 86400
-SHELTER_CAPACITIES = {0: 2, 1: 4, 2: 6, 3: 2, 4: 4, 5: 6, 6: 2, 7: 2}
-# These eight Woodland hero homes retain the two-bed compatibility layout
-# supported by 0.2.6. They are homes in new villages too, not disposable scenery.
-LEGACY_WOODLAND_SHELTERS = frozenset(range(34, 42))
+SHELTER_CAPACITIES = {0: 2, 1: 4, 2: 6, 3: 2, 4: 4, 5: 6, 6: 2, 7: 2, 20: 4}
+# HERO_BUILDINGS_V1
+# Original shelter IDs/names verified against game_tables.sqlite.
+# Occupancy documented by the historical community wiki:
+# https://villagelife.fandom.com/wiki/Shelters (Special Shelters).
+# The shelter.shelterQuantity field is NOT a bed count.
+HERO_SHELTER_CAPACITIES = {
+    34: 4,  # Gem Falls
+    35: 4,  # Owl Sanctuary
+    36: 6,  # Sunny Meadow Farm
+    37: 4,  # Castle Keep
+    38: 6,  # River Temple
+    39: 2,  # Forest Hut
+    40: 6,  # Mystic Tower
+    41: 6,  # Glade Abode
+}
+LEGACY_WOODLAND_SHELTERS = frozenset(HERO_SHELTER_CAPACITIES)
 SERVICES = {
     'ClientUserFireService/StartFire', 'ClientUserFireService/OilFire',
+    'ClientUserFireService/DeleteUserFire',
     'ClientUserShelterService/AssignBedToVillager',
     'ClientUserShelterService/EmptyBed', REMOVE_SHELTER,
     'ClientUserShelterService/CollectShelterHappiness',
@@ -63,6 +77,7 @@ class OriginalHabitatRules:
                 if capacity > 0:
                     counts.setdefault(int(building['entityID']), set()).add(capacity)
         return {**SHELTER_CAPACITIES,
+                **HERO_SHELTER_CAPACITIES,
                 **{ident: next(iter(values)) for ident, values in counts.items() if len(values) == 1}}
 
     @staticmethod
@@ -78,7 +93,7 @@ class OriginalHabitatRules:
         elif entity.get('templateType') == 'shelter':
             if (self.world._area(entity) == 1
                     and int(entity.get('templateId', -1)) in LEGACY_WOODLAND_SHELTERS):
-                legacy_capacity = 2
+                legacy_capacity = HERO_SHELTER_CAPACITIES[int(entity['templateId'])]
             is_home = bool(entity.get('localCreated') or entity.get('sourceWorkAreaId') or legacy_capacity)
             if not is_home:
                 # Earlier builds incorrectly gave every authored shelter prop
@@ -255,6 +270,40 @@ class OriginalHabitatRules:
         fire['oilAppliedAt'] = at
         return self._fire_response(state, fire), True
 
+    def _delete_fire(self, state, data, at):
+        ident = data.get('userFireId')
+        if not isinstance(ident, str) or not ident or len(ident) > 240:
+            raise ValueError('Fire identifier required')
+        deleted = state.get('deletedFires', [])
+        if not isinstance(deleted, list) or any(not isinstance(x, str) for x in deleted):
+            raise ValueError('Invalid fire deletion history')
+        entities = state['world']['entities']
+        matches = [e for e in entities if e.get('id') == ident]
+        if not matches and ident in deleted:
+            return {}, False
+        if len(matches) != 1 or matches[0].get('templateType') != 'fire_type' or ident in deleted:
+            raise ValueError('Unknown or ambiguous fire')
+        fire = self.entity(state, ident, 'fire_type')
+        self._item('fire_type', fire['templateId'])
+        if not (fire.get('localCreated') or fire.get('serverPersisted')):
+            raise ValueError('This scenery fire cannot be removed')
+        if int(fire.get('lightingCompleteAt', 0)) > at:
+            raise ValueError('Wait until the villager finishes lighting the fire')
+        for job in active_work(state):
+            if job.get('status') in {'harvested', 'cancelled'}:
+                continue
+            snapshot = job.get('sourceSnapshot') or {}
+            if (ident in [job.get(k) for k in ('sourceId', 'targetId', 'subjectId')]
+                    or snapshot.get('id') == ident):
+                raise ValueError('Fire is used by an active task')
+        # Remove the temporary material produced by a burning fire, exactly
+        # as in sync() when a fire expires. Do not invent refunds.
+        for key, amount in fire.get('activeReward', {}).items():
+            state['inventory'][key] = max(0, state['inventory'].get(key, 0) - amount)
+        state['world']['entities'] = [e for e in entities if e is not fire]
+        state.setdefault('deletedFires', []).append(ident)
+        return {'userMaterialTypes': self.inventory(state)}, True
+
     def _bed(self, state: dict, ident) -> tuple[dict, dict]:
         if not isinstance(ident, str) or not ident:
             raise ValueError('Bed identifier required')
@@ -344,6 +393,8 @@ class OriginalHabitatRules:
             response, action_changed = self._start_fire(state, data, at)
         elif service.endswith('/OilFire'):
             response, action_changed = self._oil_fire(state, data, at)
+        elif service.endswith('/DeleteUserFire'):
+            response, action_changed = self._delete_fire(state, data, at)
         elif service.endswith('/AssignBedToVillager'):
             response, action_changed = self._assign(state, data, at)
         elif service == REMOVE_SHELTER:

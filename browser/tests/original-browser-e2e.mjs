@@ -12,6 +12,11 @@ assert.match(key, /^[a-f0-9]{64}$/);
 
 async function playBrowser({ call, run, errors, paths }) {
   const text = id => run(`document.getElementById(${JSON.stringify(id)})?.textContent`);
+  async function savedVillage() {
+    const reply = await fetch(`${origin}/api/village`, { headers: { Authorization: `Bearer ${key}` } });
+    assert.equal(reply.status, 200);
+    return reply.json();
+  }
   async function unlock() {
     await until(() => run("document.readyState === 'complete' && document.querySelector('#key')?.checkVisibility()"),
       "Unlock form did not open.");
@@ -35,9 +40,7 @@ async function playBrowser({ call, run, errors, paths }) {
       assert(await run("document.querySelector('#tutorial')?.checkVisibility() && !document.querySelector('#play').checkVisibility()"),
         "Opening an unfinished save must not silently enter the village.");
       assert.match(await text("tutorial-checkpoint"), new RegExp(`\\b${Number(checkpoint)}\\b`));
-      const reply = await fetch(`${origin}/api/village`, { headers: { Authorization: `Bearer ${key}` } });
-      assert.equal(reply.status, 200);
-      const saved = await reply.json();
+      const saved = await savedVillage();
       assert.equal(saved.tutorial.activeSequence, Number(checkpoint));
       assert(!("entities" in saved), "An unfinished save must not expose a fabricated world.");
     };
@@ -173,11 +176,18 @@ async function playBrowser({ call, run, errors, paths }) {
   await run("document.querySelector('#housing .beds button').click()");
   await until(async () => (await text("status")) === "Bed emptied.", "The saved bed was not emptied.");
   assert(!(await run("document.querySelector('#housing .beds li').textContent")).includes(edited));
-  const berries = async () => run(`(() => {
-    const row = [...document.querySelectorAll('#inventory li')].find(item => item.textContent.startsWith('Strawberries: '));
-    return row ? Number(row.textContent.split(': ')[1]) : 0;
+  const stock = name => run(`(() => {
+    const label = ${JSON.stringify(name + ": ")};
+    const row = [...document.querySelectorAll('#inventory li')].find(item => item.textContent.startsWith(label));
+    return row ? Number(row.textContent.slice(label.length)) : 0;
   })()`);
-  const before = await berries();
+  const selectVillager = id => run(`(() => {
+    const select = document.querySelector('#villager');
+    select.value = ${JSON.stringify(id)};
+    select.dispatchEvent(new Event('change'));
+  })()`);
+  const worker = await run("document.querySelector('#villager').value");
+  const before = await stock("Strawberries");
   await run(`(() => {
     const source = document.querySelector('#source');
     source.value = [...source.options].find(option => option.text === 'Strawberry Bush').value;
@@ -185,21 +195,37 @@ async function playBrowser({ call, run, errors, paths }) {
     document.querySelector('#gather').click();
   })()`);
   await until(async () => (await text("status")) === "Gathering started.", "The original gathering task did not start.");
-  assert.equal(await berries(), before, "Starting work must not grant its harvest.");
+  assert.equal(await stock("Strawberries"), before, "Starting work must not grant its harvest.");
   await until(() => run("document.querySelector('#work button:enabled')?.textContent === 'Collect'"),
     "Original gathering did not reach its deadline.", 40_000);
   await run("document.querySelector('#work button').click()");
   await until(async () => (await text("status")) === "Original work collected.", "The revival server did not collect the harvest.");
-  assert.equal(await berries(), before + 25);
+  assert.equal(await stock("Strawberries"), before + 25);
   await run("document.querySelector('#care > summary').click()");
   await run("document.querySelector('#care .check button').click()");
   await until(async () => (await text("status")) === "Wishes updated.", "The revival server did not generate food wishes.");
-  assert.match(await run("document.querySelector('#care .wishes').textContent"), /Food: Strawberries/);
-  await run("document.querySelector('#care .wishes button').click()");
+  const hungry = await savedVillage();
+  const wish = hungry.care.wishes.find(w => w.category === "Food" && w.stock >= 1);
+  assert(wish, "No villager requested a food in stock.");
+  await selectVillager(wish.villager);
+  assert.equal(await stock(wish.name), wish.stock);
+  assert(await run(`(() => {
+    const row = [...document.querySelectorAll('#care .wishes li')]
+      .find(li => li.firstChild.textContent === ${JSON.stringify("Food: " + wish.name)});
+    const give = row?.querySelector('button:enabled');
+    give?.click();
+    return Boolean(give);
+  })()`), `No enabled Give button for the saved ${wish.name} wish.`);
   await until(async () => (await text("status")) === "Wish fulfilled.", "Serving the villager's saved food wish failed.");
-  assert.equal(await berries(), before + 24);
+  assert.equal(await stock(wish.name), wish.stock - 1);
+  const fed = await savedVillage();
+  assert(!fed.care.wishes.some(w => w.id === wish.id), "The served wish is still active.");
+  const happiness = fed.entities.find(e => e.id === wish.villager).happiness;
+  assert(happiness > hungry.entities.find(e => e.id === wish.villager).happiness, "Feeding did not earn happiness.");
   await run("document.querySelector('#care .collect button').click()");
   await until(async () => (await text("status")) === "Happiness collected at the shrine.", "Happiness was not collected.");
+  assert.equal((await savedVillage()).care.shrineXp, fed.care.shrineXp + happiness);
+  await selectVillager(worker);
   await run("document.querySelector('#production > summary').click()");
   await until(() => run("document.querySelector('#recipe')?.options.length > 0"), "The original workshop did not list recipes.");
   async function catalog(mode, query, label) {
@@ -232,13 +258,11 @@ async function playBrowser({ call, run, errors, paths }) {
     "Original material timer did not finish.", 65_000);
   await run("document.querySelector('#production-start').click()");
   await until(async () => (await text("status")) === "Original material learned.", "Material learning did not finish.");
-  const saved = await (await fetch(`${origin}/api/village`, { headers: { Authorization: `Bearer ${key}` } })).json();
+  const saved = await savedVillage();
   const single = Object.keys(saved.localDating.people).find(id => saved.localDating.people[id].singleAdult);
   assert(single, "Expected a single adult in the disposable original starter save.");
+  await selectVillager(single);
   await run(`(() => {
-    const select = document.querySelector('#villager');
-    select.value = ${JSON.stringify(single)};
-    select.dispatchEvent(new Event('change'));
     document.querySelector('#npc-dates > summary').click();
     document.querySelector('#npc-dates .consent button').click();
   })()`);

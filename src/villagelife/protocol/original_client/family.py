@@ -1,5 +1,8 @@
 """Original conception, birth and pregnancy timer requests."""
 from __future__ import annotations
+
+import os as _v7_os
+_V21_VERBOSE_RPC = _v7_os.environ.get("VL_VERBOSE_RPC") == "1"
 from .collection_projection import ordinary_seed
 
 import copy
@@ -10,7 +13,9 @@ from .daily import satisfy_wants
 from .inventory import spend_gems
 from .native_ids import reserve_ids
 from .randomness import randbelow
-from .relationships import actor, actors, add_relation, free_places, partner, touch
+from .relationships import actor, actors, add_relation, free_places, partner, touch, prune_relationship_wants
+
+# LOCAL_DATING_V3
 from .timers import f32, gem_price
 
 WISHES = {'ClientWant/GenerateBirthWants', 'ClientWant/GenerateChildWants'}
@@ -20,6 +25,7 @@ DESIGN = 'ClientVillager/DesignPregnancy'
 BIRTH = 'ClientVillager/Birth'
 SKIP = 'ClientVillagerService/SkipPregnancy'
 SERVICES = WISHES | {CONCEIVE, RETRY, DESIGN, BIRTH, SKIP}
+BIRTH_COOLDOWN_SECONDS = 97 * 60 * 60
 
 
 def pregnant(person):
@@ -41,6 +47,11 @@ class OriginalFamilyRules:
 
     def couple(self, state, ident, at):
         mother = actor(state, ident)
+        if int(mother.get('gender', 0)) == 0:
+            husband = mother
+            mother = actor(state, partner(husband, 2))
+            if partner(mother, 2) != husband['id']:
+                raise ValueError('A reciprocal marriage is required')
         if int(mother.get('gender', 0)) != 1:
             raise ValueError('A mother is required')
         father = actor(state, partner(mother, 2))
@@ -60,10 +71,98 @@ class OriginalFamilyRules:
                 return mother, father
         raise ValueError('Both married parents must occupy the same shelter')
 
+    # BALANCED_WANTS_V1
+    def active_pregnancy(self, state, area):
+        people = {p['id']: p for p in actors(state)}
+        if any(pregnant(p) and self.world._area(p) == area for p in people.values()):
+            return True
+        for ident, record in state.get('pregnancies', {}).items():
+            if record.get('status') != 'pregnant':
+                continue
+            mother = people.get(ident)
+            if mother is None or self.world._area(mother) == area:
+                return True
+        return False
+
+    @staticmethod
+    def last_birth_at(state):
+        """One clock per saved world, not per couple or map. Also read older saves."""
+        def timestamp(value):
+            try:
+                return max(0, int(value or 0))
+            except (TypeError, ValueError, OverflowError):
+                return 0
+        last = timestamp(state.get('lastVillageBirthAt'))
+        for record in state.get('pregnancies', {}).values():
+            if isinstance(record, dict) and record.get('status') == 'born':
+                last = max(last, timestamp(record.get('bornAt')))
+        for person in list(actors(state)) + list(state.get('retiredVillagers', {}).values()):
+            last = max(last, timestamp(person.get('lastChildBornAt')))
+        return last
+
+    def village_birth_cooldown(self, state, at):
+        last = self.last_birth_at(state)
+        return max(0, last + BIRTH_COOLDOWN_SECONDS - at) if last else 0
+
+    # FAMILY_WHEEL_V2
+    def prune_child_wants(self, state, at):
+        # One reciprocal, eligible couple per area; two independent wire IDs.
+        prune_relationship_wants(state, at)
+        people = {p['id']: p for p in actors(state)}
+        selected = {}
+        seen = set()
+        kept = []
+        for want in state.get('wants', []):
+            if str(want.get('MaterialID')) != '343':
+                kept.append(want)
+                continue
+            person = people.get(want.get('VillagerStringID'))
+            if person is None:
+                continue
+            area = self.world._area(person)
+            view = {**state, 'areaId': area}
+            try:
+                mother, father = self.couple(view, person['id'], at)
+                if not self.eligible(view, mother, at):
+                    continue
+                if self.retry_remaining(state.get('pregnancies', {}).get(mother['id'], {}), at):
+                    continue
+            except (ValueError, KeyError):
+                continue
+            pair = (mother['id'], father['id'])
+            if area in selected and selected[area] != pair:
+                continue
+            if person['id'] not in pair or person['id'] in seen:
+                continue
+            selected[area] = pair
+            seen.add(person['id'])
+            kept.append(want)
+        changed = kept != state.get('wants', [])
+        state['wants'] = kept
+        # Repair existing V1 single bubbles without renewing their timer.
+        for pair in selected.values():
+            for ident in pair:
+                if ident not in seen and self.wants.has_want_slot(state, ident):
+                    self.wants._append(state, people[ident], 5, 343, at)
+                    seen.add(ident)
+                    changed = True
+        if changed:
+            touch(state, at)
+
     def eligible(self, state, mother, at):
         try:
             mother, father = self.couple(state, mother['id'], at)
         except ValueError:
+            return False
+        # A working mother cannot have a conception wish (including her partner's
+        # reciprocal bubble). Use authoritative jobs from every region, not UI state.
+        if mother['id'] in self.wants.balance_busy(state, at):
+            return False
+        if self.village_birth_cooldown(state, at):
+            return False
+        if self.active_pregnancy(state, self.world._area(mother)):
+            return False
+        if self.world._area(father) != self.world._area(mother):
             return False
         if (pregnant(mother) or state.get('pregnancies', {}).get(mother['id'], {}).get('status') == 'pregnant'
                 or self.places(state) < 1 or self.world._area(mother) != state['areaId']):
@@ -76,7 +175,16 @@ class OriginalFamilyRules:
         if previous and at - previous < self.setting('childWantDelayAfterLastChild'):
             return False
         if state['areaId'] == 2:
-            count = int(state['user']['populationCap']) - self.places(state)
+            # The authored Area2 cap is regional; global capacity is
+            # independently enforced above via self.places(state).
+            residents = [p for p in actors(state)
+                         if self.world._area(p) == 2
+                         and self.defs.item('villager_type', p['templateId']).get('name') != 'Dog Villager']
+            local_ids = {p['id'] for p in residents}
+            reserved = sum(len(plan.get('children', [])) or 1
+                           for ident, plan in state.get('pregnancies', {}).items()
+                           if ident in local_ids and plan.get('status') == 'pregnant')
+            count = len(residents) + reserved
             limit = self.setting('ageOfMaxChildrenForChildWantArea2')
             children = [p for p in actors(state) if any(r['villagerId'] == mother['id'] and int(r['type']) == 0
                                                         for r in p.get('relations', []))]
@@ -86,26 +194,38 @@ class OriginalFamilyRules:
         return True
 
     def generate(self, state, at):
-        before = state.get('wants', [])
-        eligible = [p for p in actors(state) if int(p.get('gender', 0)) == 1 and self.eligible(state, p, at)]
-        allowed = {p['id'] for p in eligible}
-        kept = [w for w in before if str(w.get('MaterialID')) != '343' or w['VillagerStringID'] in allowed]
-        changed = kept != before
-        state['wants'] = kept
-        existing = {w['VillagerStringID'] for w in kept if w.get('wantableCategoryType') == 5}
-        for mother in eligible:
-            ident = mother['id']
-            record = state.get('pregnancies', {}).get(ident, {})
-            if ident in existing or self.retry_remaining(record, at):
+        self.prune_child_wants(state, at)
+        area = state['areaId']
+        people = {p['id']: p for p in actors(state)}
+        wishes = state.setdefault('wants', [])
+        existing = [w for w in wishes if str(w.get('MaterialID')) == '343'
+                    and w.get('VillagerStringID') in people
+                    and self.world._area(people[w['VillagerStringID']]) == area]
+        if existing or self.village_birth_cooldown(state, at) or self.active_pregnancy(state, area):
+            return {'result': copy.deepcopy(wishes)}
+        busy = {w['VillagerStringID'] for w in wishes if int(w.get('wantableCategoryType', 0)) == 5}
+        clock = state.setdefault('childWantGeneratedAt', {})
+        cooldown = self.setting('waitDurationAfterLastChildWantGen')
+        options = []
+        for mother in people.values():
+            if int(mother.get('gender', 0)) != 1 or not self.eligible(state, mother, at):
                 continue
-            last = state.get('childWantGeneratedAt', {}).get(ident)
-            if last is not None and at - last < self.setting('waitDurationAfterLastChildWantGen'):
+            mother, father = self.couple(state, mother['id'], at)
+            last = max(int(clock.get(p['id'], -cooldown)) for p in (mother, father))
+            if at - last < cooldown or self.retry_remaining(state.get('pregnancies', {}).get(mother['id'], {}), at):
                 continue
-            self.wants._append(state, mother, 5, 343, at)
-            state.setdefault('childWantGeneratedAt', {})[ident] = at
-            changed = True
-        if changed:
+            # WANTS_HAPPINESS_V1: do not create only half of a couple's wish.
+            if (not {mother['id'], father['id']} & busy
+                    and all(self.wants.has_want_slot(state, p['id']) for p in (mother, father))):
+                options.append((last, str(mother['id']), mother, father))
+        if options:
+            _, _, mother, father = min(options, key=lambda x: x[:2])
+            for parent in (mother, father):
+                self.wants._append(state, parent, 5, 343, at)
+                clock[parent['id']] = at
             touch(state, at)
+            if _V21_VERBOSE_RPC:
+                print('[Family V2] Child wishes:', mother['name'], '+', father['name'], 'area:', area, flush=True)
         return {'result': copy.deepcopy(state['wants'])}
 
     @staticmethod
@@ -147,6 +267,8 @@ class OriginalFamilyRules:
 
     def conceive(self, state, data, at, rng):
         mother = actor(state, data.get('villagerId'))
+        if int(mother.get('gender', 0)) == 0:
+            mother, _ = self.couple(state, mother['id'], at)
         ident = mother['id']
         records = state.setdefault('pregnancies', {})
         last = records.get(ident, {})
@@ -158,15 +280,29 @@ class OriginalFamilyRules:
                 mother.update(pregnant='true', pregnancyStartTime=last.get('attemptedAt',
                               mother.get('pregnancyStartTime', 0)), updatedAt=at)
                 changed = True
-            satisfied = satisfy_wants(state, {ident, last.get('fatherId')}, 5, at)
+            satisfied = satisfy_wants(state, {ident, last.get('fatherId')}, 5, at, 343)
+            self.prune_child_wants(state, at)
             if changed or satisfied:
                 touch(state, at)
             return self.reply(mother, satisfied or last.get('satisfiedWants', []))
         mother, father = self.couple(state, ident, at)
+        # Work is an absolute veto before RNG, even for a stale client wish
+        # or a guaranteed-success retry. Do not consume a retry or alter an
+        # already existing pregnancy (handled above).
+        if mother['id'] in self.wants.balance_busy(state, at):
+            self.prune_child_wants(state, at)
+            return self.reply(mother)
         if self.retry_remaining(last, at):
             return self.reply(mother)
+        if self.village_birth_cooldown(state, at):
+            raise ValueError('The village must wait 97 hours after the last birth')
         if not self.eligible(state, mother, at):
             raise ValueError('This couple is not ready for a baby')
+        self.prune_child_wants(state, at)
+        pair_ids = {mother['id'], father['id']}
+        area_ids = {p['id'] for p in actors(state) if self.world._area(p) == state['areaId']}
+        if any(str(w.get('MaterialID')) == '343' and w.get('VillagerStringID') in area_ids - pair_ids for w in state.get('wants', [])):
+            raise ValueError('Another couple has the active baby wish in this village')
         tries = int(mother.get('pregnancyTryCount', 0)) + 1
         success = (tries >= self.setting('retriesBeforePregnancySuccess')
                    or randbelow(rng, 100) < self.setting('pregnancyChancePercentage'))
@@ -183,6 +319,7 @@ class OriginalFamilyRules:
         mother.update(pregnant='true' if success else 'false', pregnancyStartTime=at,
                       pregnancyTryCount=tries, updatedAt=at)
         records[ident] = record
+        self.prune_child_wants(state, at)
         touch(state, at)
         return self.reply(mother, record['satisfiedWants'])
 
@@ -306,6 +443,8 @@ class OriginalFamilyRules:
         for parent in (mother, father):
             parent['lastChildBornAt'] = at
         record.update(status='born', bornAt=at, bornChildren=[p['id'] for p in born])
+        state['lastVillageBirthAt'] = max(at, self.last_birth_at(state))
+        self.prune_child_wants(state, at)
         touch(state, at)
         # Both native actions call BirthModelListener, which needs the newborns
         # and refreshed inventory in one response.

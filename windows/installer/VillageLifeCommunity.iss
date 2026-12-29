@@ -12,7 +12,7 @@
   #define AppIdentity "VillageLifeCommunityTest"
   #define AppLabel "Village Life Community Test"
   #define AppFolder "VillageLifeCommunityTest"
-  #define InstallerName "VillageLife-Community-0.4.1-Setup"
+  #define InstallerName "VillageLife-Community-0.5.0-Setup"
 #endif
 #ifndef OutputDir
   #error Supply /DOutputDir= when compiling
@@ -22,7 +22,7 @@
 SetupIconFile=..\launcher\VillageLife.ico
 AppId={#AppIdentity}
 AppName={#AppLabel}
-AppVersion=0.4.1
+AppVersion=0.5.0
 AppPublisher=Village Life Community Project
 DefaultDirName={localappdata}\Programs\{#AppFolder}
 DefaultGroupName={#AppLabel}
@@ -30,7 +30,7 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir={#OutputDir}
 OutputBaseFilename={#InstallerName}
-VersionInfoVersion=0.4.1
+VersionInfoVersion=0.5.0
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern

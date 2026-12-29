@@ -1,5 +1,6 @@
 """Wire-only ordinary appearance IDs; collection awards remain canonical."""
 from copy import deepcopy
+from .shared_storage import project_decor
 
 def ordinary_seed(entity, definitions):
     """Recognize only proven ordinary seed records, never guess a rare ID.
@@ -59,4 +60,5 @@ def project_entities(entities, definitions, state=None):
             # Native index 0 is the unlisted, zero-filled sentinel; authored
             # collection rows start at 1. Never use -1 (unsafe native indexing).
             entity['villagerBaseId'] = 0
+    project_decor(result, definitions, state)
     return result

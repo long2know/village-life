@@ -25,7 +25,14 @@ class AreaRules:
 
     def seed(self, state:dict, area_id:int, at:int)->bool:
         initialized=state.setdefault('initializedAreas',[1])
-        if area_id in initialized:return False
+        # SHARED_STORAGE_MISSING_REGIONS_V4
+        from .storage_seed import ensure_regional_stores
+        if area_id in initialized:
+            # MOUNTAIN_GAMEPLAY_V1: restore permanent sources in old saves.
+            from .mountain_gameplay import ensure_sources
+            stores = ensure_regional_stores(state, self.definitions, self.world, area_id, at)
+            sources = ensure_sources(state, self.definitions, self.world, area_id, at)
+            return stores or sources
         _area,scenario=self.definitions.scenario_for_area(area_id)
         scene=json.loads(scenario['clientData'])
         if not isinstance(scene,list):raise ValueError('Expected authored scenario entity list')
@@ -54,6 +61,7 @@ class AreaRules:
             existing.add(key);created.append(value)
         state['world']['entities'].extend(created)
         initialized.append(area_id)
+        ensure_regional_stores(state, self.definitions, self.world, area_id, at)
         return True
 
     def validate_unlock(self, state: dict, area_id: int) -> int:
@@ -140,6 +148,9 @@ class AreaRules:
             person['shelterBedId'] = ''
             person['position'] = {'x': x, 'y': y, 'rotation': first.get('rotation', 0), 'areaId': area_id}
             person['updatedAt'] = now
+        # Cancel only out-of-area fun-building wishes as soon as people move.
+        from .wants import OriginalWantRules
+        OriginalWantRules(self.definitions).clear_foreign_fun_wants(state, now)
         state['user']['maxAreaId'] = max(area_id, maximum)
         state['revision'] = int(state.get('revision', 0)) + 1
         return reply

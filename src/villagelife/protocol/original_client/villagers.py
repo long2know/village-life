@@ -37,6 +37,47 @@ class OriginalVillagerRules:
         return [p for p in state.get('world',{}).get('entities',[])
                 if p.get('templateType')=='villager_type']
 
+    # VILLAGE_HISTORY_GACHA_V1
+    def _history_age_fields(self, person, world, at):
+        """The native timeline sorts bornAt, but uses startAge + elapsed for age.
+
+        Adult charm recruits entered the village as adults. Older local saves
+        represent that age as startAge=0 with a backdated bornAt. Only the
+        history response needs the arrival time and compensating age.
+        New awards also record the original arrival time explicitly.
+        """
+        born, start = person['bornAt'], person['startAge']
+        adult_award = (str(person.get('id', '')).startswith('local-gacha-')
+                       or person.get('acquisitionKind') == 'adultCharm')
+        if not adult_award:
+            return born, start
+        try:
+            seconds = world.seconds_per_year
+            if seconds <= 0:
+                return born, start
+            joined = person.get('joinedVillageAt')
+            if joined is None:
+                # This is the exact inverse of the 0.4.1 _award_villager
+                # formula, not the potentially overwritten skill timestamp.
+                if float(start) != 0:
+                    return born, start
+                base = person.get('collectionBaseId', person.get('villagerBaseId'))
+                seed = self.defs.item('gachaVillager', base)
+                ages = [int(value) for value in seed['ageRange'].split(',')]
+                age = next((value for value in ages if value >= 18), ages[0])
+                joined = int(born) + age * seconds
+            if type(joined) is not int or joined <= 0 or joined > at:
+                return born, start
+            # Keep the integer age which the native history profile displayed
+            # before this change. Do not write to the saved actor.
+            adjusted = int(world.current_age(person, at)) - (at - joined) // seconds
+            if adjusted < 0:
+                return born, start
+            return joined, adjusted
+        except (KeyError, TypeError, ValueError, IndexError, OverflowError):
+            # Unrecognised imported appearances are not guessed or rewritten.
+            return born, start
+
     def history(self,state:dict,data:dict,at:int,owner_id:str)->dict:
         requested=data.get('userId',owner_id)
         if str(requested)!=str(owner_id):
@@ -48,11 +89,13 @@ class OriginalVillagerRules:
                for row in self.defs.rows('relation_type')}
         villagers=[];relations=[]
         world = OriginalWorldRules(self.defs)
+        history_fields = {p['id']: self._history_age_fields(p, world, at) for p in people}
         for person in people:
             current = world.current_villager_type(person, at)
+            history_born, history_start = history_fields[person['id']]
             villagers.append({'id':person['id'],'name':person.get('name',''),
-                'birthType':int(person.get('birthType',0)),'startAge':person['startAge'],
-                'bornAt':person['bornAt'],'villagerTypeId':int(current['id']),
+                'birthType':int(person.get('birthType',0)),'startAge':history_start,
+                'bornAt':history_born,'villagerTypeId':int(current['id']),
                 'equipment':person.get('equipment',{}),'gender':int(person.get('gender',0)),
                 'userId':str(person.get('ownerUserId',owner_id)),'neighborUserId':'','neighborVillagerId':''})
             for relation in person.get('relations',[]):
@@ -64,7 +107,7 @@ class OriginalVillagerRules:
                 digest=hashlib.sha256((person['id']+':'+relative['id']+':'+str(kind)).encode()).hexdigest()
                 relations.append({'id':digest,'villagerId':person['id'],
                     'relativeVillagerId':relative['id'],'relationTypeId':kind,
-                    'createdAt':max(int(person.get('bornAt',0)),int(relative.get('bornAt',0)))})
+                    'createdAt':max(int(history_fields[person['id']][0]),int(history_fields[relative['id']][0]))})
         return {'villagers':villagers,'villagerRelations':relations}
 
     def skills(self,state:dict,data:dict)->dict:

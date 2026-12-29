@@ -1,17 +1,22 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
   <PropertyGroup>
-    <OutputType>Exe</OutputType>
-    <RuntimeIdentifier>browser-wasm</RuntimeIdentifier>
+    <TargetFramework>net11.0</TargetFramework>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <WasmMainJSPath>client.js</WasmMainJSPath>
+    <WasmFingerprintAssets>false</WasmFingerprintAssets>
     <WasmBuildNative>false</WasmBuildNative>
     <WasmEnableHotReload>false</WasmEnableHotReload>
-    <WasmEmitSourceMap>false</WasmEmitSourceMap>
-    <WasmEmitSymbolMap>false</WasmEmitSymbolMap>
     <InvariantGlobalization>false</InvariantGlobalization>
-    <WasmAppDir>$(MSBuildProjectDirectory)/../original_browser/wwwroot/dotnet/</WasmAppDir>
   </PropertyGroup>
   <ItemGroup>
-    <WasmExtraFilesToDeploy Include="client.js" />
+    <None Update="client.js" CopyToPublishDirectory="PreserveNewest" TargetPath="wwwroot/client.js" />
   </ItemGroup>
+  <Target Name="DeployBrowserClient" AfterTargets="Publish">
+    <ItemGroup>
+      <ClientFiles Include="$(PublishDir)wwwroot/**/*" Exclude="$(PublishDir)wwwroot/**/*.br;$(PublishDir)wwwroot/**/*.gz" />
+    </ItemGroup>
+    <Error Condition="!Exists('$(PublishDir)wwwroot/_framework/VillageLife.Client.wasm')"
+           Text="The browser publish did not produce VillageLife.Client.wasm." />
+    <Copy SourceFiles="@(ClientFiles)" SkipUnchangedFiles="true"
+          DestinationFolder="$(MSBuildProjectDirectory)/../original_browser/wwwroot/dotnet/%(RecursiveDir)" />
+  </Target>
 </Project>

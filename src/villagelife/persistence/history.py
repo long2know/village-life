@@ -1,5 +1,5 @@
 """Lazy, lossless completed-action history, separate from the hot world JSON."""
-from collections.abc import MutableMapping
+from collections.abc import MutableMapping, ItemsView, ValuesView
 import copy
 import json
 import zlib
@@ -41,6 +41,17 @@ def unpack_record(value):
     return raw.decode('utf-8')
 
 
+class _HistoryItems(ItemsView):
+    def __iter__(self):
+        return self._mapping._iter_pairs()
+
+
+class _HistoryValues(ValuesView):
+    def __iter__(self):
+        for _, value in self._mapping._iter_pairs():
+            yield value
+
+
 class History(MutableMapping):
     def __init__(self, repo, village, name, active):
         self.repo, self.village, self.name = repo, village, name
@@ -80,11 +91,42 @@ class History(MutableMapping):
                     'WHERE village_id=? AND collection=? ORDER BY item_key', (self.village, self.name))]
         return iter(dict.fromkeys(key for key in [*keys, *self.active] if key not in self.deleted))
 
+    def _iter_pairs(self):
+        # The old mapping issued a separate SQL query for every archived key.
+        # One cursor now yields both key and record. Load only as consumed and
+        # retain mutable object identity, dirty tracking and original ordering.
+        active_keys = list(self.active)
+        archived = set()
+        with self.repo.connect() as db:
+            rows = db.execute('SELECT item_key,payload_json FROM action_history '
+                              'WHERE village_id=? AND collection=? ORDER BY item_key',
+                              (self.village, self.name))
+            for key, raw in rows:
+                archived.add(key)
+                if key in self.deleted:
+                    continue
+                if key in self.active:
+                    yield key, self.active[key]
+                    continue
+                if key not in self.loaded:
+                    self.original[key] = unpack_record(raw)
+                    self.loaded[key] = json.loads(self.original[key])
+                yield key, self.loaded[key]
+        for key in active_keys:
+            if key not in archived and key not in self.deleted:
+                yield key, self[key]
+
+    def items(self):
+        return _HistoryItems(self)
+
+    def values(self):
+        return _HistoryValues(self)
+
     def __len__(self):
         return sum(1 for _ in self)
 
     def __deepcopy__(self, memo):
-        return {key: copy.deepcopy(self[key], memo) for key in self}
+        return {key: copy.deepcopy(value, memo) for key, value in self.items()}
 
     def active_values(self):
         return self.active.values()

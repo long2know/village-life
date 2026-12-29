@@ -64,7 +64,9 @@ class OriginalLearningRules:
             if parent > 0 and not self.inventory.is_unlocked(
                     state, str(parent), self.defs.item('material_type', parent), milestones):
                 raise ValueError('Learn the parent material first')
-            if int(material['area']) > state['areaId']:
+            # Learning is village-wide, production remains region-specific.
+            maximum = int(state.get('user', {}).get('maxAreaId', state['areaId']))
+            if int(material['area']) > maximum:
                 raise ValueError('Material belongs to an unavailable area')
             for requirement in self._requirements(key):
                 amount = self.inventory.requirement_quantity(
@@ -73,7 +75,10 @@ class OriginalLearningRules:
                     raise ValueError('Learning prerequisite is not met')
             seasonal = int(material['seasonal']) != 0
             limit = int(self.world.global_value('learningMaxSeasonal' if seasonal else 'learningMax'))
+            # LEARNING_SLOTS_V3: a completed timer no longer occupies a slot.
+            # The material is still locked until the normal completion call.
             active = sum(item['status'] == 'learning' and item['seasonal'] == seasonal
+                         and int(item['startedAt']) + int(item['duration']) > at
                          for item in learning.values())
             if active >= limit:
                 raise ValueError('All learning slots in this category are occupied')

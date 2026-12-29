@@ -116,7 +116,7 @@ class OriginalHabitatTests(unittest.TestCase):
                            {'villagerId': 'worker', 'shelterBedId': bed_id}, 102, legacy_import=True)
         self.assertEqual(person['shelterBedId'], bed_id)
         self.assertEqual(shelter['beds'][0]['villagerId'], 'worker')
-        self.assertEqual(len(shelter['beds']), 2)
+        self.assertEqual(len(shelter['beds']), 4)
 
     def test_synthetic_cleanup_never_discards_an_existing_occupant(self):
         actor = {'id': 'villager-1', 'templateType': 'villager_type',

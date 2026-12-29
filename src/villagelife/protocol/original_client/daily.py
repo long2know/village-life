@@ -12,7 +12,7 @@ def satisfy_wants(state: dict, villagers: set[str], category: int, at: int,
     for want in state.get('wants', []):
         ident = want.get('VillagerStringID')
         if (ident in villagers and want.get('wantableCategoryType') == category
-                and (material is None or want.get('MaterialID') == material)):
+                and (material is None or str(want.get('MaterialID')) == str(material))):
             satisfied.append({'WantId': want['WantId'], 'VillagerStringID': ident})
             state.setdefault('needSatisfiedAt', {})[f'{ident}:{category}'] = at
         else:

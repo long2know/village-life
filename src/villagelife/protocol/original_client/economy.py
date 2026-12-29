@@ -14,6 +14,14 @@ from .catalog import OriginalDefinitions
 from .inventory import OriginalInventoryRules, spend_gems
 from .randomness import new_state, randbelow
 
+# The prepared client rewrites the gem-store offer call to
+# Script_2290_ServerBuyStoreItem and adds this marker to the currency_payment
+# id.  It keeps real store items (oil, etc.) on the normal id range while
+# letting the server recognise a local gem-pack purchase without any Google
+# Play billing or receipt.  Keep in sync with tools/prepare_original_client.py.
+GEM_PACK_OFFSET = 0x10000
+GEM_MATERIAL = '323'
+
 
 class OriginalEconomyRules:
     def __init__(self, definitions: OriginalDefinitions, inventory: OriginalInventoryRules | None = None):
@@ -79,6 +87,8 @@ class OriginalEconomyRules:
         item_id, multiples = data.get('storeItemId'), data.get('multiples')
         if isinstance(item_id, bool) or not isinstance(item_id, int) or isinstance(multiples, bool) or not isinstance(multiples, int) or not 1 <= multiples <= 100:
             raise ValueError('Store item and bounded positive multiples required')
+        if item_id >= GEM_PACK_OFFSET:
+            return self.buy_gem_pack(state, data, receipt)
         item = self._item('store_item', item_id)
         cost, amount = int(item['price_gems']) * multiples, int(item['qty']) * multiples
         if cost <= 0 or amount <= 0:
@@ -88,6 +98,34 @@ class OriginalEconomyRules:
             return self._inventory_response(state)
         key = str(item['material_type'])
         state['inventory'][key] = float(self._number(state['inventory'].get(key, 0)) + amount)
+        state['revision'] = int(state.get('revision', 0)) + 1
+        return self._inventory_response(state)
+
+    def buy_gem_pack(self, state: dict, data: dict, receipt: str) -> dict:
+        """Grant the authored gems for a gem-store offer, without any billing.
+
+        The prepared client routes offer taps through the normal local store
+        request and marks the currency_payment id with ``GEM_PACK_OFFSET``.
+        Packs are a one-time local grant: no gems are charged, and the receipt
+        key makes a retried request idempotent.
+        """
+        marked_id, multiples = data.get('storeItemId'), data.get('multiples')
+        if isinstance(marked_id, bool) or not isinstance(marked_id, int) or isinstance(multiples, bool) or not isinstance(multiples, int) or not 1 <= multiples <= 100:
+            raise ValueError('Gem pack and bounded positive multiples required')
+        payment = self._item('currency_payment', marked_id - GEM_PACK_OFFSET)
+        reward_set = str(payment.get('rewardSet'))
+        amount = sum(int(row.get('quantity') or 0)
+                     for row in self.defs.rows('reward_set_item')
+                     if str(row.get('setId')) == reward_set
+                     and str(row.get('materialType')) == GEM_MATERIAL) * multiples
+        if amount <= 0:
+            raise ValueError('Gem pack grants no gems')
+        request = {'storeItemId': marked_id, 'multiples': multiples,
+                   'gemsGranted': amount}
+        if not self._remember(state, 'gemPackReceipts', receipt, request):
+            return self._inventory_response(state)
+        state['inventory'][GEM_MATERIAL] = float(
+            self._number(state['inventory'].get(GEM_MATERIAL, 0)) + amount)
         state['revision'] = int(state.get('revision', 0)) + 1
         return self._inventory_response(state)
 
@@ -124,8 +162,52 @@ class OriginalEconomyRules:
             ticket -= weight
         raise AssertionError('Reward selection exhausted')
 
+    # FAMILY_WHEEL_V2
+    def _balanced_wheel_rows(self, set_id, multiplier):
+        rows = [dict(row) for row in self.defs.rows('WofSetItem')
+                if row['WofSet'] == str(set_id) and Decimal(row['Chance']) > 0]
+        # Preserve the authored guaranteed tutorial spin and all zero-weight slots.
+        if set_id == 6 or not rows:
+            return rows
+        total = sum(Decimal(row['Chance']) for row in rows)
+        rare, common = [], []
+        for row in rows:
+            probability = Decimal(row['Chance']) / total
+            material = row['MaterialType']
+            amount = Decimal(row['Quantity']) * (Decimal(str(multiplier)) if row['ShouldMultiply'] == '1' else 1)
+            amount = int(amount.to_integral_value(rounding=ROUND_HALF_UP))
+            cap = None
+            if material == '2837':
+                cap = Decimal('0.005')
+            elif material == '323':
+                if amount >= 500: cap = Decimal('0.001')
+                elif amount >= 100: cap = Decimal('0.005')
+                elif amount >= 50: cap = Decimal('0.02')
+            if cap is None:
+                common.append((row, probability))
+            else:
+                rare.append((row, min(probability, cap)))
+        if not common:
+            return rows
+        # Transfer removed probability only to common rewards. Do not boost rare
+        # slots that were already below their caps.
+        # Use integer tickets so the existing chooser has an exact 1e9 total.
+        scale = 1_000_000_000
+        used = 0
+        for row, probability in rare:
+            ticks = int(probability * scale)
+            row['Chance'] = str(Decimal(ticks) / scale)
+            used += ticks
+        common_total = sum(p for _, p in common)
+        remainder = scale - used
+        for i, (row, probability) in enumerate(common):
+            ticks = scale - used if i == len(common)-1 else int(Decimal(remainder) * probability / common_total)
+            row['Chance'] = str(Decimal(ticks) / scale)
+            used += ticks
+        return rows
+
     def _draw_wheel(self, set_id: int, multiplier, rng: dict) -> dict:
-        item = self._choose([row for row in self.defs.rows('WofSetItem') if row['WofSet'] == str(set_id)], 'Chance', rng)
+        item = self._choose(self._balanced_wheel_rows(set_id, multiplier), 'Chance', rng)
         if item['MaterialType'] != '0':
             prizes = [{'materialType': item['MaterialType'], 'quantity': item['Quantity']}]
         else:
@@ -138,6 +220,35 @@ class OriginalEconomyRules:
                 rewards.append({'MaterialTypeId': int(prize['materialType']), 'Amount': amount})
         return {'ResultIndex': int(item['SlotIndex']), 'MaterialTypes': rewards}
 
+    # LOCAL_DAILY_SPIN_V1
+    @staticmethod
+    def daily_spin_status(state: dict, at: int) -> dict:
+        """One server-owned schedule, shared by client projection and reward grants."""
+        user = state.get('user') or {}
+        def number(value, default=0):
+            try:
+                if isinstance(value, bool): return default
+                return int(value)
+            except (TypeError, ValueError, OverflowError): return default
+        next_at = max(0, number(user.get('NextDailySpinAt')))
+        increment = number(user.get('NextDailySpinIncrement'), 1)
+        if not 1 <= increment <= 7: increment = 1
+        old = state.get('dailySpin')
+        if isinstance(old, dict):
+            last_at = number(old.get('at'), -1)
+            last_day = number(old.get('increment'))
+            if last_at >= 0 and 1 <= last_day <= 7:
+                next_at = max(next_at, last_at + 86400)
+                increment = last_day % 7 + 1
+        if not next_at:
+            # Native WofIncrement has no day 0. A positive elapsed timestamp
+            # also avoids the uninitialised/disabled sentinel in old saves.
+            next_at = max(1, min(number(user.get('lastLoginAt'), 1), max(1, at - 1)))
+            increment = 1
+        if at >= next_at + 86400:
+            increment = 1
+        return {'NextDailySpinAt': next_at, 'NextDailySpinIncrement': increment}
+
     def daily_spin(self, state: dict, data: dict, at: int, receipt: str, rng: dict | None = None) -> dict:
         if isinstance(data.get('WheelOfFortuneTypeID'), bool) or data.get('WheelOfFortuneTypeID') != 1:
             raise ValueError('This path requires a daily spin')
@@ -146,16 +257,10 @@ class OriginalEconomyRules:
         prior = state.setdefault('fortuneReceipts', {}).get(receipt)
         if prior is not None:
             return copy.deepcopy(prior)
-        next_at = int(state['user'].get('NextDailySpinAt', 0))
-        if at < next_at:
+        status = self.daily_spin_status(state, at)
+        if at < status['NextDailySpinAt']:
             raise ValueError('Daily spin is not ready')
-        old = state.get('dailySpin', {})
-        increment = (int(old.get('increment', 0)) % 7 + 1) if old and at - int(old['at']) < 172800 else 1
-        if not old and next_at and at - next_at < 86400:
-            # Imported villages can carry the next spin in user data only.
-            saved_increment = int(state['user'].get('NextDailySpinIncrement', 0))
-            if 1 <= saved_increment <= 7:
-                increment = saved_increment
+        increment = status['NextDailySpinIncrement']
         definition = next((row for row in self.defs.rows('WofIncrement') if row['Increment'] == str(increment) and row['WofSet'] in {'2', '7'}), None)
         if definition is None:
             raise KeyError('Missing original daily wheel increment')
