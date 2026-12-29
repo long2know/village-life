@@ -8,9 +8,10 @@ This repository contains a **new server implementation** with an original Androi
 
 ## Play on Windows
 
-The current community release is **0.4.1**, including save-performance and
-reliability improvements, the updated launcher, improved BlueStacks detection,
-and community ticket fixes. See [the release notes](docs/RELEASE_0_4_1.md).
+The current community release is **0.5.0**, including standalone gameplay
+parity, the restored Achievements menu, launcher themes and village management
+tools, gem-store polish and community-reported fixes. See
+[the release notes](docs/RELEASE_0_5_0.md).
 
 Existing local villages adapt on Play after a full recovery backup. The new
 history format requires the newer server: keep the pre-migration backup if

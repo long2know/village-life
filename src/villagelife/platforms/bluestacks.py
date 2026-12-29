@@ -21,12 +21,32 @@ class InstanceError(RuntimeError):
         self.code = code
 
 
+# Streamed background music needs enough vCPUs to feed its decode loop. Below
+# this the client still plays short effects, but music starves and underruns.
+MIN_AUDIO_CPUS = 4
+
+
 @dataclass(frozen=True)
 class Instance:
     id: str
     display_name: str
     adb_port: int
     live_adb_port: int | None
+    cpus: int | None = None
+
+
+def audio_cpu_advice(cores: int | None) -> str | None:
+    """Explain a CPU allocation that is known to starve streamed music.
+
+    Returns None when the allocation is adequate or unknown. The client plays
+    music through a long buffered decode loop; with too few cores that loop
+    underruns and the music crackles while short effects stay clean.
+    """
+    if cores is None or cores >= MIN_AUDIO_CPUS:
+        return None
+    return (f'This instance has {cores} CPU cores. Background music needs at '
+            f'least {MIN_AUDIO_CPUS}. In BlueStacks, open Settings, Performance, '
+            f'set CPU allocation to {MIN_AUDIO_CPUS} cores, then restart the instance.')
 
 
 def parse_instances(text: str) -> list[Instance]:
@@ -35,7 +55,7 @@ def parse_instances(text: str) -> list[Instance]:
 
     result: dict[str, dict[str, str]] = {}
     pattern = re.compile(
-        r'^bst\.instance\.(Pie64(?:_\d+)?)\.(display_name|adb_port|status\.adb_port)="([^"\r\n]*)"\s*$',
+        r'^bst\.instance\.(Pie64(?:_\d+)?)\.(display_name|adb_port|status\.adb_port|cpus)="([^"\r\n]*)"\s*$',
         re.M,
     )
     for match in pattern.finditer(text):
@@ -58,7 +78,16 @@ def parse_instances(text: str) -> list[Instance]:
                 'VL-BS-CONFIG-INVALID',
                 f'Incomplete or invalid instance {ident}',
             ) from exc
-        instances.append(Instance(ident, name, port, live))
+        # A malformed core allocation must not block instance discovery; it is
+        # reported as unknown and only affects the audio advice.
+        cpus = None
+        try:
+            candidate = int(data['cpus'])
+        except (KeyError, ValueError):
+            candidate = 0
+        if 1 <= candidate <= 64:
+            cpus = candidate
+        instances.append(Instance(ident, name, port, live, cpus))
 
     return instances
 

@@ -1,6 +1,9 @@
 # Community ticket review — 21 November 2026
 
-This is an unreleased source update. No installer, release tag, or public download
+> Status: the source changes described below shipped in 0.4.1. This review text
+> is retained as written at the time of the pass.
+
+This was a source-only update at the time of the pass. No installer, release tag, or public download
 was published in this pass. The 35 accessible numbered tickets contained 265
 messages, including follow-ups and duplicates. Private messages, media, and
 diagnostic archives remain outside the repository.
@@ -89,19 +92,22 @@ it does not mean every report from public 0.3.6 has been reproduced or cured.
 | Incomplete signing identity | Existing atomic creation prevents future half-pairs. An already lost signing secret cannot be reconstructed; preserve backups and verify APK identity before any recovery. |
 | Installation / ADB / white-screen startup | Existing guided readiness, package/OBB verification and PR #9 discovery fixes retained. Image-only/device-specific failures remain unconfirmed on the current source. |
 | Disabled level-up spin | Existing authored XP/level/spin validation and replay handling retained. Current-build UI reproduction still needed. |
-| Distorted audio | No backend audio code identified. Instance/client issue remains open; no speculative emulator-setting change made. |
+| Distorted audio | Confirmed as emulator CPU starvation of the client's streamed music decode loop. Raising the BlueStacks instance from 2 to 4 vCPUs fixed playback; the user confirmed clean audio. Added a read-only `audio-status` command and a launcher Game audio card that warn below 4 vCPUs. The launcher Game audio card was later removed: the check did not fix the audio issue, so the launcher Settings card and its refresh hook are gone while the `audio-status` command and audio diagnostics tests remain. No audio defaults, OBB assets or native libraries were changed. |
 | Distorted images behind gems | Existing ordinary/rare collection-ID projection fix is relevant, but visual confirmation remains open. |
 | Empty inbox request badge | Existing zeroed unsupported offline-inbox summary retained, with persistent notifications handled separately. |
 | Missing level-five river-baby event | Event availability/scheduling is not established. Do not promise that a historical time-limited event is active. |
 
 ## Validation
 
-- All 180 synthetic regression tests pass, including the new ticket cases, save interruption,
+- All 236 synthetic regression tests pass, including the new ticket cases, save interruption,
   replay, migration, HTTP ownership and privacy tests.
 - New tests cover starter/hero/inherited skill preservation, alternate skill
   fields, adult charm professions, local wishes, missing pregnancy flags, disabled
   rewards, separate workshops, hero beds, archived-history avoidance and diagnostic
   action timing.
+- New tests cover BlueStacks CPU-allocation parsing and the read-only audio
+  diagnostics: saved toggles, area music mapping, instance CPU advice and a
+  byte-for-byte check that the save is not modified.
 - Isolated original-data village: six starting villagers have skill counts
   `2,2,2,3,3,3`; eight known hero homes have two beds each; the five starter mastery
   markers are present; all three areas seed; SQLite integrity check returns `ok`.

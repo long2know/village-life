@@ -21,6 +21,35 @@ class OriginalQuestRules:
     ONE_TIME_TRAVEL_STORIES = TRAVEL_OBJECTIVES.keys() | {'25', '74', '75', '78'}
 
     @staticmethod
+    def wire_quest(quest: dict, active: bool) -> dict:
+        """Native GetQuests record keys read by Script_2048_QuestModelParser."""
+        return {'id': str(quest.get('id', '')),
+                'isActive': 'true' if active else 'false',
+                'status': 0 if active else 1,
+                'amount': quest.get('amount', 1),
+                'questTypeID': quest.get('questTypeId', 0),
+                'objectid': str(quest.get('objectId', '')),
+                'villagerid': str(quest.get('villagerId') or 'null')}
+
+    @classmethod
+    def wire_quests(cls, state: dict) -> list:
+        """Active quests followed by completed history in native XML keys.
+
+        The original parser fills the active scroll list from non-completed
+        records and a separate completed list from status=1 records (capped at
+        300). Single-quest AddQuest/CompleteQuest replies stay camelCase for
+        Script_2407_QuestListener.
+        """
+        active = [cls.wire_quest(quest, True)
+                  for quest in state.get('quests', []) if isinstance(quest, dict)]
+        completed = []
+        for record in list(state.get('completedQuests', {}).values())[-300:]:
+            quest = record.get('quest') if isinstance(record, dict) else None
+            if isinstance(quest, dict):
+                completed.append(cls.wire_quest(quest, False))
+        return active + completed
+
+    @staticmethod
     def completed_travel_stories(state: dict) -> dict:
         records = state.get('completedQuests', {})
         if 'completedTravelStories' not in state:
@@ -46,6 +75,40 @@ class OriginalQuestRules:
             elif self.travel_objective_reached(state, story):
                 self.complete(state, {'userQuestId': quest['id']}, at)
                 completed[story] = state['completedQuests'][quest['id']]
+
+    def ensure_level_stories(self, state: dict, at: int) -> list:
+        """Persist travel readiness without impersonating a client-started story.
+        Original TriggerStoryQuests uses the type-12 quest list to decide whether
+        to show the introductory dialogue and marker arrow. Pre-adding that
+        quest would suppress the very presentation we are trying to preserve.
+        """
+        level = int(state.get('user', {}).get('userLevelID', 0))
+        maximum = int(state.get('user', {}).get('maxAreaId', 1))
+        active = state.setdefault('quests', [])
+        completed = [r.get('quest', {}) for r in state.get('completedQuests', {}).values()]
+        def matches(q, story):
+            d = self.defs.item('story', story)
+            return ((str(q.get('questTypeId')) == '12' and str(q.get('objectId')) == str(story))
+                    or (str(q.get('questTypeId')) == str(d['questType'])
+                        and str(q.get('objectId')) == str(d['questObjectId'])))
+        def has(records, stories):
+            return any(matches(q, story) for q in records for story in stories)
+        target = None
+        if level >= 10 and maximum < 2:
+            if not has(active, ('16','17','18','19','20','21','22','23','24')) and not has(completed, ('24',)):
+                target = '24'
+        elif level >= 20 and maximum == 2:
+            chain = ('74','75','77')
+            if not has(active, chain):
+                target = next((story for story in chain if not has(completed, (story,))), None)
+        ready = state.get('levelStoryReady')
+        if target is not None and (not isinstance(ready, dict) or ready.get('storyId') != target):
+            state['levelStoryReady'] = {'storyId': target, 'eligibleAt': at, 'level': level}
+            state['revision'] = int(state.get('revision', 0)) + 1
+        elif target is None and ready is not None:
+            state.pop('levelStoryReady', None)
+            state['revision'] = int(state.get('revision', 0)) + 1
+        return copy.deepcopy(active)
 
     def add(self, state: dict, data: dict, at: int) -> dict:
         quest_type=data.get('questTypeId')

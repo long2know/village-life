@@ -11,12 +11,15 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from villagelife.platforms.bluestacks import (
+    MIN_AUDIO_CPUS,
     InstanceError,
     _registry_data_dir,
     _registry_install_dir,
+    audio_cpu_advice,
     config_path,
     installation,
     list_instances,
+    parse_instances,
 )
 
 
@@ -341,6 +344,56 @@ class ConfigPathTests(unittest.TestCase):
 
             self.assertEqual([row.id for row in rows], ['Pie64'])
             self.assertEqual(rows[0].adb_port, 5555)
+
+
+# ---------------------------------------------------------------------------
+# parse_instances() – CPU allocation and audio advice
+# ---------------------------------------------------------------------------
+
+class InstanceCpuTests(unittest.TestCase):
+
+    def _config(self, *lines: str) -> str:
+        return ''.join(line + '\n' for line in lines)
+
+    def test_parses_cpu_allocation(self):
+        text = self._config(
+            'bst.instance.Pie64.display_name="BlueStacks App Player"',
+            'bst.instance.Pie64.adb_port="5555"',
+            'bst.instance.Pie64.cpus="4"',
+        )
+        rows = parse_instances(text)
+        self.assertEqual(rows[0].cpus, 4)
+
+    def test_missing_cpu_allocation_is_unknown(self):
+        text = self._config(
+            'bst.instance.Pie64.display_name="BlueStacks App Player"',
+            'bst.instance.Pie64.adb_port="5555"',
+        )
+        self.assertIsNone(parse_instances(text)[0].cpus)
+
+    def test_malformed_cpu_allocation_does_not_block_discovery(self):
+        for value in ('two', '0', '-3', '65', ''):
+            with self.subTest(value=value):
+                text = self._config(
+                    'bst.instance.Pie64.display_name="BlueStacks App Player"',
+                    'bst.instance.Pie64.adb_port="5555"',
+                    f'bst.instance.Pie64.cpus="{value}"',
+                )
+                rows = parse_instances(text)
+                self.assertEqual(rows[0].id, 'Pie64')
+                self.assertIsNone(rows[0].cpus)
+
+    def test_audio_advice_only_for_low_allocations(self):
+        self.assertIsNone(audio_cpu_advice(None))
+        self.assertIsNone(audio_cpu_advice(MIN_AUDIO_CPUS))
+        self.assertIsNone(audio_cpu_advice(MIN_AUDIO_CPUS + 4))
+        for cores in (1, 2, 3):
+            with self.subTest(cores=cores):
+                advice = audio_cpu_advice(cores)
+                self.assertIsNotNone(advice)
+                self.assertIn(str(cores), advice)
+                self.assertIn(str(MIN_AUDIO_CPUS), advice)
+                self.assertIn('restart', advice.lower())
 
 
 # ---------------------------------------------------------------------------

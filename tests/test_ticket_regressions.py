@@ -26,6 +26,7 @@ from villagelife.protocol.original_client.villagers import OriginalVillagerRules
 from villagelife.protocol.original_client.charms import OriginalBabyCharmRules
 from villagelife.protocol.original_client.family import OriginalFamilyRules
 from villagelife.protocol.original_client.quests import OriginalQuestRules
+from villagelife.protocol.original_client.tutorial import TutorialRules
 
 
 class Definitions:
@@ -108,13 +109,17 @@ class TicketRegressions(unittest.TestCase):
                 base=super().rows(table)
                 if table=='material_type':
                     return [{**r,'area':'1'} if r['id']=='107' else r for r in base]+[
-                        {'id':'115','categoryId':'8','area':'2','unlockLevel':'1'},
-                        {'id':'1463','categoryId':'8','area':'3','unlockLevel':'1'},
+                        {'id':'115','categoryId':'8','area':'2','unlockLevel':'1','seasonal':'0',
+                         'keysRequired':'0','library':'assets/graphics/environment/resource_types/raspberry.swf'},
+                        {'id':'1463','categoryId':'8','area':'3','unlockLevel':'1','seasonal':'0',
+                         'keysRequired':'0','library':'assets/graphics/environment/resource_types/birds_eggs.swf'},
                         {'id':'171','categoryId':'31','area':'2','unlockLevel':'1'},
                         {'id':'172','categoryId':'31','area':'3','unlockLevel':'1'}]
                 if table=='building_type':return [
-                    {'entityRef':'shelter','materialType':'171'},{'entityRef':'shelter','materialType':'172'}]
-                if table=='task':return [{'id':'71','rewardSet':'81'},{'id':'72','rewardSet':'82'}]
+                    {'id':'20','entityRef':'shelter','entityID':'20','materialType':'171'},
+                    {'id':'21','entityRef':'shelter','entityID':'21','materialType':'172'}]
+                if table=='task':return [{'id':'71','taskType':'3','rewardSet':'81'},
+                                          {'id':'72','taskType':'3','rewardSet':'82'}]
                 if table=='reward_set_item':return [
                     {'setId':'81','materialType':'115','quantity':'1','chance':'1'},
                     {'setId':'82','materialType':'1463','quantity':'1','chance':'1'}]
@@ -123,10 +128,10 @@ class TicketRegressions(unittest.TestCase):
         rules=OriginalWantRules(RegionalDefinitions())
         adult={'id':'caregiver','templateType':'villager_type','templateId':1,
                'startAge':21,'bornAt':1000,'position':{'areaId':2},'xp':0}
-        state={'areaId':2,'world':{'entities':[adult,
+        state={'areaId':2,'initializedAreas':[1,2,3],'world':{'entities':[adult,
                     {'templateType':'material_source','templateId':1,'position':{'areaId':2}},
                     {'templateType':'material_source','templateId':2,'position':{'areaId':3}}]},
-               'user':{'userLevelID':3},'inventory':{'107':5,'115':5,'1463':5},
+               'user':{'userLevelID':3,'maxAreaId':3,'initializedAreas':[1,2,3]},'inventory':{'107':5,'115':5,'1463':5},
                'wants':[{'WantId':1,'VillagerStringID':'caregiver','MaterialID':107,'wantableCategoryType':2}]}
         self.assertEqual(rules.generate(state,'ClientWant/GenerateFoodWants',1000)['result'][0]['MaterialID'],115)
         shelters=rules.generate(state,'ClientWant/GenerateShelterWants',1000)['result']
@@ -139,7 +144,7 @@ class TicketRegressions(unittest.TestCase):
         # A hungry villager with no local food in stock asks for a gatherable
         # food from their own area, rather than an unavailable Woodland fruit.
         state['wants']=[];state['inventory']['1463']=0
-        self.assertEqual(rules.generate(state,'ClientWant/GenerateFoodWants',1002)['result'][0]['MaterialID'],1463)
+        self.assertEqual(rules.generate(state,'ClientWant/GenerateFoodWants',1901)['result'][0]['MaterialID'],1463)
 
     def test_disabled_reward_rows_do_not_block_deterministic_work_but_random_rewards_still_reject(self):
         class RewardDefinitions(WorkDefinitions):
@@ -165,11 +170,16 @@ class TicketRegressions(unittest.TestCase):
         self.assertEqual(state,initial)
 
     def test_saved_pregnancy_cannot_be_overwritten_when_its_display_flag_is_missing(self):
-        rules=OriginalFamilyRules(SimpleNamespace(defs=Definitions()),None,None)
+        class FakeWorld:
+            defs = Definitions()
+            @staticmethod
+            def _area(entity):
+                return int(entity.get('position', {}).get('areaId', 1))
+        rules=OriginalFamilyRules(FakeWorld(),None,None)
         mother={'id':'mother','templateType':'villager_type','gender':1,'pregnant':'false'}
         record={'status':'pregnant','fatherId':'father','attemptedAt':100,
                 'children':[{'id':'planned-baby'}],'designFinalized':True,'readyAt':1000}
-        state={'world':{'entities':[mother]},'pregnancies':{'mother':record},
+        state={'areaId':1,'world':{'entities':[mother]},'pregnancies':{'mother':record},
                'inventory':{'323':25},'wants':[{'WantId':1,'VillagerStringID':'mother',
                    'MaterialID':'343','wantableCategoryType':5}]}
         before=copy.deepcopy(record)
@@ -284,7 +294,7 @@ class TicketRegressions(unittest.TestCase):
         home={'id':'hero','templateType':'shelter','templateId':34,'position':{'areaId':1}}
         state={'world':{'entities':[home]}}
         self.assertTrue(rules.migrate(state,100))
-        self.assertEqual(len(home['beds']),2)
+        self.assertEqual(len(home['beds']),4)
         home['beds'][0]['villagerId']='resident'
         before=copy.deepcopy(home)
         self.assertFalse(rules.migrate(state,101))
@@ -355,6 +365,61 @@ class TicketRegressions(unittest.TestCase):
             repo=SqliteSaveRepository(repo.path)
             consume('next-meal',4601)
             self.assertEqual(repo.read_village(village).payload['originalSave']['normal']['inventory']['107'],3)
+
+    def test_intro_twins_are_ordered_the_way_the_client_names_them(self):
+        # Authored row order: steve 0, jill 4, brother 8, baby male 12,
+        # baby female 22, sister 29. The 2.11 client names the two intro
+        # babies by fixed position, not by identifier: receipt digests from a
+        # live save show the boy's name sent with the entry at position 2 and
+        # the girl's name with the entry at position 3. The server must build
+        # the new-village list in that same positional order.
+        class TwinDefinitions:
+            def rows(self, table):
+                return {
+                    'seq_state_tablet_ftue': [
+                        {'id':'0','order':'1','sequenceType':'62',
+                         'dataJSON':json.dumps({'refId':'steve'}),'persist':'0'},
+                        {'id':'1','order':'2','sequenceType':'62',
+                         'dataJSON':json.dumps({'refId':'jill'}),'persist':'0'},
+                        {'id':'2','order':'3','sequenceType':'62',
+                         'dataJSON':json.dumps({'refId':'baby female'}),'persist':'0'},
+                        {'id':'3','order':'4','sequenceType':'62',
+                         'dataJSON':json.dumps({'refId':'baby male'}),'persist':'0'},
+                        {'id':'4','order':'5','sequenceType':'62',
+                         'dataJSON':json.dumps({'refId':'sister'}),'persist':'0'},
+                        {'id':'5','order':'6','sequenceType':'62',
+                         'dataJSON':json.dumps({'refId':'brother'}),'persist':'0'},
+                    ],
+                    'villager_starting_variation': [
+                        {'id':'0','refId':'steve','name':'Invented Father',
+                         'villagerType':'1','startAge':'21'},
+                        {'id':'4','refId':'jill','name':'Invented Mother',
+                         'villagerType':'1','startAge':'21'},
+                        {'id':'8','refId':'brother','name':'Invented Brother',
+                         'villagerType':'1','startAge':'13'},
+                        {'id':'12','refId':'baby male','name':'Invented Boy',
+                         'villagerType':'3','startAge':'0'},
+                        {'id':'22','refId':'baby female','name':'Invented Girl',
+                         'villagerType':'3','startAge':'0'},
+                        {'id':'29','refId':'sister','name':'Invented Sister',
+                         'villagerType':'11','startAge':'8'},
+                    ],
+                }.get(table, [])
+
+        rules=TutorialRules(TwinDefinitions())
+        save=rules.fresh()
+        villagers=save['userHash']['data']['villagers']
+        self.assertEqual([v['refId'] for v in villagers],
+                         ['steve','jill','baby male','baby female','sister','brother'])
+        boy_name='Invented Twin Boy';girl_name='Invented Twin Girl'
+        for position,name in ((2,boy_name),(3,girl_name)):
+            rules.run(save,'ClientUserHashService/SetVillagerName',
+                      {'villagerId':villagers[position]['id'],'name':name})
+        names={v['refId']:v['name'] for v in villagers}
+        self.assertEqual(names['baby male'],boy_name)
+        self.assertEqual(names['baby female'],girl_name)
+        self.assertEqual(names['brother'],'Invented Brother')
+        self.assertEqual(names['sister'],'Invented Sister')
 
 
 if __name__=='__main__':
